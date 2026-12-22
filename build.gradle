@@ -9,6 +9,7 @@ version = '0.0.1-SNAPSHOT'
 
 java {
 	toolchain {
+		// 雲端與本機建置使用同一個 JDK 版本
 		languageVersion = JavaLanguageVersion.of(25)
 	}
 }
@@ -41,9 +42,7 @@ dependencies {
 	testImplementation 'org.springframework.boot:spring-boot-starter-validation-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
 	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
-	testImplementation 'org.springframework.ai:spring-ai-spring-boot-testcontainers'
 	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
-	testImplementation 'org.testcontainers:testcontainers-ollama'
 	testImplementation 'org.testcontainers:testcontainers-postgresql'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -56,4 +55,16 @@ dependencyManagement {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	// 測試關閉開發期 Compose，並使用測試與本機 profile
+	systemProperty 'spring.profiles.active', 'test,local'
+}
+
+tasks.named('javadoc') {
+	options.encoding = 'UTF-8'
+	options.memberLevel = JavadocMemberLevel.PACKAGE
+}
+
+tasks.named('bootBuildImage') {
+	// Spring Boot 透過 Cloud Native Buildpacks 建立應用程式映像
+	imageName = "demo-springboot-26:${project.version}"
 }

@@ -1,3 +1,13 @@
 spring:
   application:
     name: demo
+  profiles:
+    # 未明確指定 profile 時，載入開發與本機服務設定
+    default: dev,local
+  threads:
+    # 使用 JDK 虛擬執行緒處理支援的請求工作
+    virtual:
+      enabled: true
+  mvc:
+    problemdetails:
+      enabled: true

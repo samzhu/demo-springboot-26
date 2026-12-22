@@ -1,0 +1,5 @@
+spring:
+  docker:
+    compose:
+      # 測試由 Testcontainers 管理相依服務
+      enabled: false

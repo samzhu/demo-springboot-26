@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f8fc" />
+    <title>Dayfold · 待辦清單與任務助理</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%23eef3ff'/%3E%3Cpath d='M4 7.5 28 4 20.5 28l-5-10L4 7.5Z' fill='none' stroke='%233159c9' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='m4 7.5 11.5 10L28 4M15.5 17.5 20.5 28' fill='none' stroke='%233159c9' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="brand" href="/" aria-label="Dayfold 首頁">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+            <path d="M4 7.5 28 4 20.5 28l-5-10L4 7.5Z" />
+            <path d="m4 7.5 11.5 10L28 4M15.5 17.5 20.5 28" />
+          </svg>
+        </span>
+        <span>dayfold</span>
+      </a>
+      <a class="api-link" href="/swagger-ui.html" target="_blank" rel="noreferrer">API 文件 <span aria-hidden="true">↗</span></a>
+    </header>
+    <main class="page-shell">
+      <section class="hero" aria-labelledby="page-title">
+        <div class="hero-copy">
+          <p class="eyebrow" id="today-date"></p>
+          <h1 id="page-title">我的待辦</h1>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <svg viewBox="0 0 640 250" preserveAspectRatio="xMidYMid meet">
+            <circle cx="480" cy="73" r="32" fill="#f8c791" />
+            <defs>
+              <linearGradient id="wave-fade">
+                <stop offset="0%" stop-color="white" stop-opacity="0" />
+                <stop offset="10%" stop-color="white" />
+                <stop offset="90%" stop-color="white" />
+                <stop offset="100%" stop-color="white" stop-opacity="0" />
+              </linearGradient>
+              <mask id="wave-mask">
+                <rect width="640" height="250" fill="url(#wave-fade)" />
+              </mask>
+            </defs>
+            <g mask="url(#wave-mask)">
+              <path d="M0 157c63-43 128-52 194-22 65 30 91 12 150-19 78-41 141 19 296 7v127H0Z" fill="#dce8fb" />
+              <path d="M0 190c88-58 157-10 229 8 82 21 106-33 174-45 97-17 145 46 237 24v73H0Z" fill="#b8cff4" />
+              <path d="M0 218c83-42 143-16 213-5 105 17 146-40 219-33 74 7 132 55 208 35v35H0Z" fill="#90afea" />
+              <path d="M34 175c55 3 67 44 135 31 35-7 45-31 78-22 29 8 31 36 73 38 40 2 60-27 94-25 34 2 46 23 84 20 29-3 47-22 83-17" fill="none" stroke="#fff" stroke-width="2" stroke-dasharray="5 8" stroke-linecap="round" />
+            </g>
+            <g transform="translate(492 174) rotate(-9)">
+              <path d="m0 12 49-12-15 47-10-21L0 12Z" fill="#3159c9" />
+              <path d="m0 12 24 14L49 0M24 26l10 21" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round" />
+            </g>
+            <path class="sparkles" d="M129 59h26m-13-13v26M236 77h14m-7-7v14M575 127h18m-9-9v18" stroke="#9eb4dc" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </div>
+      </section>
+      <dayfold-app></dayfold-app>
+    </main>
+  </body>
+</html>

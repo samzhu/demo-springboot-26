@@ -1,0 +1,7 @@
+spring:
+  config:
+    import: "optional:file:./config/application-secrets.properties"
+logging:
+  level:
+    # 開發時可對照 CRUD 查詢結果與缺漏識別值
+    com.example.demo: DEBUG
