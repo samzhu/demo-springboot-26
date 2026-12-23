@@ -2,15 +2,21 @@ package com.example.demo;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.demo.assistant.WeatherService;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-/** 驗證 Spring context 能載入，並確認測試連到 Testcontainers 啟動的真實 Redis。 */
+/** 驗證應用程式啟動與 Redis 連線。三個整合測試類別使用相同的 Web 與模擬服務設定，讓 Spring 重用上下文與容器。 */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureRestTestClient
+@MockitoBean(types = {ChatModel.class, WeatherService.class}, enforceOverride = true)
 class DemoApplicationTests {
 
 	@Autowired

@@ -1,4 +1,8 @@
 spring:
+  sql:
+    init:
+      # 測試容器資料庫啟動時建立 schema
+      mode: always
   docker:
     compose:
       # 測試由 Testcontainers 管理相依服務

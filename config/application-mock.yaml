@@ -1,0 +1,10 @@
+spring:
+  ai:
+    # 使用本地模板產生建議，停用 Ollama starter 提供的三種模型。
+    model:
+      chat: none
+      embedding: none
+      decision: none
+    chat:
+      client:
+        enabled: false

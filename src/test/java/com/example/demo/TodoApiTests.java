@@ -7,23 +7,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import com.example.demo.assistant.WeatherService;
 import com.example.demo.todo.Todo;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
 /** 透過 HTTP 測試 CRUD、驗證與 OpenAPI，資料實際存取 Testcontainers PostgreSQL。 */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
+@MockitoBean(types = {ChatModel.class, WeatherService.class}, enforceOverride = true)
 class TodoApiTests {
 
 	private final RestTestClient client;
@@ -41,10 +45,8 @@ class TodoApiTests {
 		this.jdbc = jdbc;
 	}
 
-	/**
-	 * 每個案例先直接清空資料。HTTP server 使用自己的交易，測試方法回滾不會撤銷 HTTP 寫入。
-	 */
-	@BeforeEach
+	/** HTTP 寫入不隨測試交易回滾，結束後清空資料以隔離共用資料庫中的測試。 */
+	@AfterEach
 	void clearTodos() {
 		jdbc.sql("delete from todos").update();
 	}

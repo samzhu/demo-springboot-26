@@ -1,8 +1,8 @@
-# Dayfold 的本地前端依賴
+# 第三方前端套件維護
 
-Spring Boot 直接提供 `src/main/resources/static/` 下的靜態頁面與 `vendor.js`。瀏覽器不需要 CDN。正常的 Gradle 建置、測試和 `bootRun` 不會執行 npm。
+日常開發可略過這個目錄。Spring Boot 直接提供 [靜態頁面](../src/main/resources/static/)和已納入版本控制的 `vendor.js`，瀏覽器無須連線到 CDN。修改 HTML、CSS 或 `app.js` 後無須重新打包第三方套件。
 
-要更新或重建 vendor bundle，先安裝 Node.js 和 npm，再從專案根目錄執行下列指令。
+只有更新第三方套件或重建 `vendor.js` 時才需要 Node.js 和 npm。從專案根目錄執行下列指令。
 
 ```sh
 ./frontend/refresh-vendor.sh

@@ -1,9 +1,11 @@
 services:
   ollama:
     image: 'ollama/ollama:latest'
-    profiles: ['ai']
+    profiles: [ollama]
     ports:
       - '11434'
+    volumes:
+      - ollama-models:/root/.ollama
   postgres:
     image: 'postgres:latest'
     environment:
@@ -21,20 +23,5 @@ services:
     image: 'redis:latest'
     ports:
       - '6379'
-  app:
-    image: demo-springboot-26:0.0.1-SNAPSHOT
-    pull_policy: never
-    profiles: ['app']
-    ports:
-      - '127.0.0.1:${APP_PORT:-8080}:8080'
-    environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/mydatabase
-      SPRING_DATASOURCE_USERNAME: myuser
-      SPRING_DATASOURCE_PASSWORD: secret
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_AI_OLLAMA_BASE_URL: http://ollama:11434
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
+volumes:
+  ollama-models:

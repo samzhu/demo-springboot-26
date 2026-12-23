@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import io.spring.streamsource.Source;
 import io.spring.streamsource.flow.FlowSourceAdapter;
@@ -24,6 +25,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -35,14 +38,14 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import reactor.adapter.JdkFlowAdapter;
 import reactor.core.publisher.Flux;
-import tools.jackson.databind.JsonNode;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * 接收單輪助理請求，並把結果轉成 AG-UI SSE 事件與 A2UI 畫面描述。
  * 請求先通過驗證，串流再依序送出 {@code RUN_STARTED}、文字片段 {@code TEXT_MESSAGE_CONTENT}、
  * 畫面描述 {@code ACTIVITY_SNAPSHOT}，最後以 {@code RUN_FINISHED} 收尾。{@code threadId} 表示對話延續識別值，與 Java 執行緒無關。
- * 天氣模式只送畫面描述，建議要等使用者點擊才會存成 Todo。驗證失敗會在 SSE 回應開始前回傳 HTTP 400，串流開始後若連線仍可寫入則以 {@code RUN_ERROR} 通知錯誤，因為 HTTP 狀態碼已不能變更。
+ * 天氣查詢只送畫面描述，建議要等使用者點擊才會存成 Todo。驗證失敗會在 SSE 回應開始前回傳 HTTP 400，串流開始後若連線仍可寫入則以 {@code RUN_ERROR} 通知錯誤，因為 HTTP 狀態碼已不能變更。
  */
 @RestController
 public class AssistantController {
@@ -51,28 +54,28 @@ public class AssistantController {
 
 	private static final String BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 	private static final String TODO_CATALOG = "urn:dayfold:todo:v1";
-	private static final List<String> SAMPLE_STEPS = List.of(
-			"整理本週完成事項與數據",
-			"確認下週目標和需要討論的問題",
-			"製作簡報並檢查時間與附件");
-	private static final int MAX_OUTPUT = 600;
+	// 文字緩衝區也要容納編號和換行。這裡計算 UTF-16 單元，模型的 token 上限另由 YAML 設定。
+	private static final int MAX_OUTPUT = 2_048;
 
 	private final ObjectMapper json;
 	private final ObjectProvider<ChatClient.Builder> chatClients;
 	private final WeatherService weather;
+	private final String taskSource;
 
 	/**
 	 * 注入 JSON 編碼器、延遲取得的模型用戶端，以及天氣查詢服務。
 	 *
 	 * @param json 用來將事件物件編碼成 JSON
-	 * @param chatClients 模型設定。sample 與 weather 模式不需要建立模型
+	 * @param chatClients 僅在呼叫 Ollama 時取得模型用戶端
 	 * @param weather 取得目前天氣的服務
+	 * @param environment 依啟動時的 Spring profile 決定任務建議來源
 	 */
 	public AssistantController(ObjectMapper json, ObjectProvider<ChatClient.Builder> chatClients,
-			WeatherService weather) {
+			WeatherService weather, Environment environment) {
 		this.json = json;
 		this.chatClients = chatClients;
 		this.weather = weather;
+		this.taskSource = environment.matchesProfiles("mock") ? "mock" : "ollama";
 	}
 
 	/**
@@ -84,7 +87,7 @@ public class AssistantController {
 	 */
 	@PostMapping(path = "/api/agent", consumes = MediaType.APPLICATION_JSON_VALUE,
 			produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-	@Operation(summary = "執行 AG-UI 助理（預設使用內建範例）", tags = "AG-UI 助理")
+	@Operation(summary = "拆解任務或查詢天氣，任務建議來源由伺服器決定", tags = "AG-UI 助理")
 	@ApiResponse(responseCode = "200", description = "以 SSE 傳送 AG-UI 事件。成功時以 RUN_FINISHED 結束，串流期間發生錯誤時以 RUN_ERROR 結束。",
 			content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE,
 					schema = @Schema(type = "string", description = "SSE data 事件串流")))
@@ -92,10 +95,8 @@ public class AssistantController {
 			content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 					schema = @Schema(implementation = ProblemDetail.class)))
 	public ResponseEntity<StreamingResponseBody> run(@Valid @RequestBody AgentRequest input) {
-		String mode = input.mode();
-		String prompt = input.prompt();
-		if (mode.equals("weather") && !WeatherService.supportsCity(prompt)) {
-			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "City must be 臺北、臺中或高雄");
+		if (input.weatherRequest() && !WeatherService.supportsCity(input.prompt())) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "僅支援臺北、臺中或高雄");
 		}
 		return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
 				.body(output -> stream(output, input));
@@ -109,40 +110,46 @@ public class AssistantController {
 	 * @throws IOException 用戶端中斷或回應串流無法寫入
 	 */
 	private void stream(OutputStream output, AgentRequest request) throws IOException {
+		String source = request.weatherRequest() ? "weather" : taskSource;
 		// Spring MVC 非同步回應在本專案設定下使用虛擬執行緒，RUN_FINISHED 會回報實際執行旗標。
-		log.info("助理開始執行 RUN_STARTED，模式={}", request.mode());
+		log.info("助理開始執行 RUN_STARTED，來源={}", source);
 		write(output, Map.of("type", "RUN_STARTED", "threadId", request.threadId(),
 				"runId", request.runId(), "protocolVersion", "1.0"));
 		try {
-			if (request.mode().equals("weather")) {
+			if (request.weatherRequest()) {
 				write(output, activity(weatherOperations(weather.current(request.prompt()))));
 			} else {
-				streamTasks(output, request);
+				streamTasks(output, request.prompt());
 			}
 			write(output, Map.of("type", "RUN_FINISHED", "threadId", request.threadId(),
-				"runId", request.runId(), "result", Map.of("mode", request.mode(),
+				"runId", request.runId(), "result", Map.of("mode", source,
 						"virtualThread", Thread.currentThread().isVirtual())));
-			log.info("助理執行完成 RUN_FINISHED，模式={}，使用虛擬執行緒={}", request.mode(), Thread.currentThread().isVirtual());
+			log.info("助理執行完成 RUN_FINISHED，來源={}，使用虛擬執行緒={}", source, Thread.currentThread().isVirtual());
 		} catch (InterruptedException interrupted) {
 			Thread.currentThread().interrupt();
-			log.warn("助理執行中斷，模式={}，事件=RUN_ERROR，原因類型={}", request.mode(), interrupted.getClass().getSimpleName());
+			log.warn("助理執行中斷，來源={}，事件=RUN_ERROR，原因類型={}", source, interrupted.getClass().getSimpleName());
 			write(output, Map.of("type", "RUN_ERROR", "message", "執行已中斷"));
 		} catch (IOException disconnected) {
-			log.warn("助理串流寫入中斷，模式={}，事件=輸出串流，原因類型={}", request.mode(), disconnected.getClass().getSimpleName());
+			log.warn("助理串流寫入中斷，來源={}，事件=輸出串流，原因類型={}", source, disconnected.getClass().getSimpleName());
 			throw disconnected;
 		} catch (Exception failure) {
-			log.warn("助理執行失敗，模式={}，事件=RUN_ERROR，原因類型={}", request.mode(), failure.getClass().getSimpleName());
-			write(output, Map.of("type", "RUN_ERROR", "message", "無法完成這次請求"));
+			Throwable cause = NestedExceptionUtils.getMostSpecificCause(failure);
+			log.warn("助理執行失敗，來源={}，事件=RUN_ERROR，原因類型={}", source, cause.getClass().getSimpleName());
+			String message = "無法完成這次請求，請稍後再試。";
+			if (source.equals("ollama")) {
+				message = cause instanceof TimeoutException
+						? "模型回覆逾時，請縮短任務內容或稍後再試。"
+						: "無法產生建議，請確認本機 Ollama 已啟動並已下載指定的模型。";
+			}
+			write(output, Map.of("type", "RUN_ERROR", "message", message));
 		}
 	}
 
-	private void streamTasks(OutputStream output, AgentRequest request) throws IOException, InterruptedException {
+	private void streamTasks(OutputStream output, String task) throws IOException, InterruptedException {
 		// 先送出文字事件。內容完成並解析出可用步驟後，才提交可點選的畫面描述。
 		String messageId = UUID.randomUUID().toString();
 		write(output, Map.of("type", "TEXT_MESSAGE_START", "messageId", messageId, "role", "assistant"));
-		Flux<String> deltas = request.mode().equals("sample")
-				? Flux.fromIterable(SAMPLE_STEPS).map(step -> step + "\n")
-				: taskDeltas(request.prompt());
+		Flux<String> deltas = taskSource.equals("mock") ? mockDeltas(task) : taskDeltas(task);
 		StringBuilder text = new StringBuilder();
 		// Flux 先轉成 JDK Flow，再由 Source 把文字交給 MVC 迴圈。receiveNext 等待下一筆，關閉 Source 會釋放上游訂閱。
 		try (Source<String> source = FlowSourceAdapter.toSource(
@@ -166,20 +173,37 @@ public class AssistantController {
 	}
 
 	/**
-	 * 建立 sample 或 Ollama 任務文字串流。Ollama builder 只在此模式需要時取得。
+	 * 用固定模板模擬三個文字片段，沿用相同的串流、卡片與使用者確認流程。
+	 *
+	 * @param task 使用者輸入的任務
+	 * @return 每個步驟一行的模擬回覆
+	 */
+	private static Flux<String> mockDeltas(String task) {
+		// 換行會被解析成額外步驟。80 個碼點最多佔 160 個 UTF-16 單位，為 200 字元的標題保留模板空間。
+		String subject = task.replaceAll("\\R+", " ");
+		if (subject.codePointCount(0, subject.length()) > 80) {
+			subject = subject.substring(0, subject.offsetByCodePoints(0, 80)) + "…";
+		}
+		return Flux.just("確認「" + subject + "」的目標與期限\n",
+				"整理「" + subject + "」需要的資料\n",
+				"完成「" + subject + "」並檢查結果\n");
+	}
+
+	/**
+	 * 建立 Ollama 任務文字串流。模擬回覆與天氣查詢都不會取得模型用戶端。
 	 *
 	 * @param task 已驗證的任務內容
 	 * @return 依序產生文字片段的 Reactor Flux
 	 */
 	private Flux<String> taskDeltas(String task) {
-		// Provider 延遲到 ollama 模式才取得，讓其他模式不依賴模型服務啟動。
 		ChatClient.Builder builder = chatClients.getIfAvailable();
 		if (builder == null) throw new IllegalStateException("Ollama 尚未設定");
-		// 30 秒是相鄰文字片段的閒置上限，讓無回應的模型串流能及時失敗。
+		// 首段文字要等模型載入並讀完輸入，預留 90 秒。開始回覆後，片段間最多等待 30 秒。
 		return builder.build().prompt()
 				.system("請以繁體中文列出三個具體行動，每行一項，約 15 字。只回覆清單。\n"
 						+ "範例：\n1. 整理會議重點\n2. 確認負責人與期限\n3. 寄出會議紀錄")
-				.user(task).stream().content().timeout(Duration.ofSeconds(30));
+				.user(task).stream().content()
+				.timeout(Mono.delay(Duration.ofSeconds(90)), delta -> Mono.delay(Duration.ofSeconds(30)));
 	}
 
 	/**
@@ -189,9 +213,12 @@ public class AssistantController {
 	 * @return 去除清單符號且符合長度限制的步驟
 	 */
 	private static List<String> parseSteps(String output) {
-		// 最多取三行，每行限制 200 字元。串流總量另由 MAX_OUTPUT 限制為 600 字元。
-		return output.lines().map(String::strip)
-				.map(line -> line.replaceFirst("^(?:[-*•]\\s*|\\d+[.)、]\\s*)", ""))
+		// 有清單符號時只取清單，避免把模型的前言當成待辦。純文字回覆則逐行處理。
+		var prefix = java.util.regex.Pattern.compile("^(?:[-*•]|\\d+[.)、])\\s*");
+		List<String> lines = output.lines().map(String::strip).toList();
+		List<String> items = lines.stream().filter(prefix.asPredicate()).toList();
+		return (items.isEmpty() ? lines : items).stream()
+				.map(line -> prefix.matcher(line).replaceFirst(""))
 				.filter(line -> !line.isBlank())
 				.filter(line -> line.length() <= 200)
 				.limit(3).toList();
@@ -269,13 +296,13 @@ public class AssistantController {
 	}
 
 	/**
-	 * AG-UI 單輪執行輸入。本例要求一則 user 訊息，並支援可選的轉送模式。
+	 * AG-UI 單輪執行輸入。本例要求一則 user 訊息，省略操作時預設拆解任務。
 	 *
 	 * @param threadId 對話執行緒識別值
 	 * @param runId 本次執行識別值
 	 * @param protocolVersion 用戶端宣告的 AG-UI 協定版本
 	 * @param messages 唯一一則使用者訊息
-	 * @param forwardedProps 用戶端轉送的可選模式設定
+	 * @param forwardedProps 用戶端可指定拆解任務或查詢天氣，任務建議來源由伺服器決定
 	 */
 	@Schema(example = """
 			{"threadId":"swagger-demo","runId":"run-1","protocolVersion":"1.0","messages":[{"id":"message-1","role":"user","content":"準備週會簡報"}]}
@@ -289,20 +316,19 @@ public class AssistantController {
 		/**
 		 * 取出唯一訊息的內容作為此輪輸入。
 		 *
-		 * @return 使用者提供的任務文字
+		 * @return 使用者提供的任務文字或城市名稱
 		 */
 		public String prompt() {
 			return messages.getFirst().content();
 		}
 
 		/**
-		 * 將未指定模式設定為固定範例模式。
+		 * 判斷本次請求是否要查詢天氣。省略操作時拆解任務。
 		 *
-		 * @return sample、ollama 或 weather
+		 * @return 僅在用戶端指定 {@code weather} 時回傳 {@code true}
 		 */
-		public String mode() {
-			return forwardedProps == null || forwardedProps.mode() == null || forwardedProps.mode().isEmpty()
-					? "sample" : forwardedProps.mode();
+		boolean weatherRequest() {
+			return forwardedProps != null && "weather".equals(forwardedProps.mode());
 		}
 	}
 
@@ -311,12 +337,12 @@ public class AssistantController {
 	 *
 	 * @param id 訊息識別值
 	 * @param role 此範例限定為 user
-	 * @param content 使用者訊息文字
+	 * @param content 去除前後空白後最多 2,000 個 UTF-16 單元的任務或城市名稱
 	 */
 	public record Message(
 			@NotBlank @Size(max = 100) String id,
 			@NotBlank @Pattern(regexp = "user") String role,
-			@NotBlank @Size(max = 200) String content) {
+			@NotBlank @Size(max = 2_000) String content) {
 		/**
 		 * 去除訊息內容前後空白，讓後續任務處理使用一致文字。
 		 *
@@ -330,9 +356,11 @@ public class AssistantController {
 	}
 
 	/**
-	 * AG-UI forwardedProps 中本範例使用的執行模式。
+	 * 本例將 AG-UI 的 forwardedProps 限定為業務操作。
 	 *
-	 * @param mode 可選的 sample、ollama 或 weather
+	 * @param mode 拆解任務或查詢天氣，省略時拆解任務
 	 */
-	public record ForwardedProps(@Pattern(regexp = "|sample|ollama|weather") String mode) { }
+	public record ForwardedProps(
+			@Schema(description = "拆解任務或查詢天氣", allowableValues = {"task", "weather"}, defaultValue = "task")
+			@Pattern(regexp = "task|weather") String mode) { }
 }

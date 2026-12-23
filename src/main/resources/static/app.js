@@ -14,7 +14,8 @@ import {
 const BASIC_CATALOG_ID =
   "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const SUGGESTION_CATALOG_ID = "urn:dayfold:todo:v1";
-const SAMPLE_TASK = "準備週會簡報";
+const MAX_TASK_LENGTH = 2_000;
+const TASK_HINT = "任務內容可以修改，拆解後可將步驟加入待辦。";
 const EVENT_LABELS = {
   RUN_STARTED: "助理開始執行",
   TEXT_MESSAGE_START: "文字訊息開始",
@@ -137,7 +138,7 @@ class DayfoldApp extends LitElement {
     loading: { state: true },
     todoBusy: { state: true },
     agentBusy: { state: true },
-    mode: { state: true },
+    tab: { state: true },
     prompt: { state: true },
     city: { state: true },
     assistantStatus: { state: true },
@@ -146,7 +147,7 @@ class DayfoldApp extends LitElement {
     assistantError: { state: true },
     events: { state: true },
     eventCount: { state: true },
-    virtualThread: { state: true },
+    result: { state: true },
     editing: { state: true },
     editTitle: { state: true },
   };
@@ -160,17 +161,16 @@ class DayfoldApp extends LitElement {
     this.todosLoaded = false;
     this.todoBusy = false;
     this.agentBusy = false;
-    this.mode = "sample";
-    this.prompt = "";
+    this.tab = "task";
+    this.prompt = "安排台南旅行";
     this.city = "臺北";
-    this.assistantStatus = "正在準備範例步驟";
+    this.assistantStatus = TASK_HINT;
     this.answer = "";
     this.todoError = "";
     this.assistantError = "";
     this.events = [];
     this.eventCount = 0;
-    this.virtualThread = null;
-    this.runFinished = false;
+    this.result = null;
     this.editing = null;
     this.editTitle = "";
     this.threadId = crypto.randomUUID();
@@ -201,7 +201,6 @@ class DayfoldApp extends LitElement {
         timeZone: "Asia/Taipei",
       }).format(new Date());
     this.loadTodos();
-    this.runAgent(SAMPLE_TASK, "sample");
   }
   async api(path, options = {}) {
     const response = await fetch(path, {
@@ -261,7 +260,9 @@ class DayfoldApp extends LitElement {
       return;
     }
     const added = await this.addTodo(title);
-    if (added) this.assistantStatus = `已加入「${title.trim()}」`;
+    if (added) {
+      this.assistantStatus = this.result?.mode === "mock" ? "已將模擬建議加入待辦" : `已加入「${title.trim()}」`;
+    }
   }
   async saveTodo(todo, title, completed, failureMessage) {
     if (this.todoBusy) return false;
@@ -308,25 +309,18 @@ class DayfoldApp extends LitElement {
     const title = this.editTitle.trim();
     if (title) await this.saveTodo(todo, title, todo.completed, "重新命名失敗");
   }
-  async runAgent(content, mode) {
+  async runAgent(content) {
     if (this.agentBusy) return;
     this.agentBusy = true;
     this.assistantError = "";
     this.answer = "";
     this.events = [];
     this.eventCount = 0;
-    this.virtualThread = null;
-    this.runFinished = false;
+    this.result = null;
     this.runFailed = false;
     this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
     this.setupProcessor();
-    this.mode = mode;
-    this.assistantStatus =
-      mode === "sample"
-        ? "範例免模型，正在整理…"
-        : mode === "weather"
-          ? "正在查詢天氣…"
-          : "正在請 Ollama 整理…";
+    this.assistantStatus = this.tab === "weather" ? "正在查詢天氣…" : "正在拆解任務…";
     const runId = crypto.randomUUID();
     this.activeRunId = runId;
     // 每次執行綁定自己的 ID，忽略舊 run 遲到的事件，避免覆蓋目前畫面。
@@ -337,31 +331,27 @@ class DayfoldApp extends LitElement {
       headers: { Accept: "text/event-stream" },
     });
     try {
+      // 一般任務只送使用者輸入，由伺服器決定建議來源。天氣查詢才需要額外指定操作。
+      const input = this.tab === "weather" ? { runId, forwardedProps: { mode: "weather" } } : { runId };
       await agent.runAgent(
-        { runId, forwardedProps: { mode } },
+        input,
         {
           onEvent: ({ event }) => {
             if (this.activeRunId === runId) this.receiveAgentEvent(event);
           },
           onRunFailed: () => {
-            if (this.activeRunId === runId) {
+            if (this.activeRunId === runId && !this.runFailed) {
               this.failAgent("助理連線中斷，請稍後再試。");
             }
           },
         },
       );
       if (this.runFailed) return;
-      if (!this.runFinished) {
+      if (!this.result) {
         throw new Error("串流提前結束，未收到 RUN_FINISHED");
       }
-      this.assistantStatus =
-        mode === "sample"
-          ? "範例完成，無需模型"
-          : mode === "weather"
-            ? "天氣資料已更新"
-            : "整理完成";
     } catch {
-      if (this.activeRunId === runId) {
+      if (this.activeRunId === runId && !this.runFailed) {
         this.failAgent("助理連線中斷，請稍後再試。");
       }
     } finally {
@@ -397,18 +387,28 @@ class DayfoldApp extends LitElement {
       }
     }
     if (event.type === "RUN_ERROR") {
-      this.failAgent("助理無法完成這次請求，請稍後再試。");
+      this.failAgent(event.message || "助理無法完成這次請求，請稍後再試。");
     }
     if (event.type === "RUN_FINISHED") {
-      this.runFinished = true;
-      this.virtualThread = event.result?.virtualThread;
+      this.result = event.result ?? {};
+      if (this.result.mode === "mock") {
+        this.assistantStatus = "模擬結果 · 未呼叫模型";
+      } else {
+        this.assistantStatus = this.tab === "weather" ? "天氣資料已更新" : "整理完成";
+      }
     }
   }
   submitTask(event) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const task = String(data.get("prompt") || "").trim();
-    if (task) this.runAgent(task, "ollama");
+    const task = this.prompt.trim();
+    if (task && task.length <= MAX_TASK_LENGTH) this.runAgent(task);
+  }
+  onTaskKeydown(event) {
+    // 保留 Shift+Enter 換行，也讓中文輸入法先完成選字。
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      event.currentTarget.form.requestSubmit();
+    }
   }
   submitWeather(event) {
     event.preventDefault();
@@ -416,7 +416,7 @@ class DayfoldApp extends LitElement {
       new FormData(event.currentTarget).get("city") || "臺北",
     );
     this.city = city;
-    this.runAgent(city, "weather");
+    this.runAgent(city);
   }
   async submitTodo(event) {
     event.preventDefault();
@@ -431,23 +431,17 @@ class DayfoldApp extends LitElement {
       }
     }
   }
-  selectMode(mode) {
-    if (this.agentBusy) return;
+  selectTab(tab) {
+    if (this.agentBusy || this.tab === tab) return;
     this.activeRunId = null;
-    this.mode = mode;
+    this.tab = tab;
     this.assistantError = "";
     this.answer = "";
-    this.virtualThread = null;
+    this.result = null;
     this.events = [];
     this.eventCount = 0;
-    this.assistantStatus =
-      mode === "sample"
-        ? "範例免模型"
-        : mode === "ollama"
-          ? "輸入任務後送至本機 Ollama"
-          : "選擇城市後查詢";
+    this.assistantStatus = tab === "weather" ? "選擇城市後查詢" : TASK_HINT;
     this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
-    if (mode === "sample") this.runAgent(SAMPLE_TASK, "sample");
   }
   icon(name) {
     const paths = {
@@ -561,11 +555,11 @@ class DayfoldApp extends LitElement {
           </section>`;
   }
   renderAssistantForm() {
-    if (this.mode === "weather") {
+    if (this.tab === "weather") {
       return html`<form class="mode-form" @submit=${this.submitWeather}>
         <div class="mode-controls">
           <label class="sr-only" for="city-select">選擇城市</label>
-      <select id="city-select" name="city" .value=${this.city} ?disabled=${this.agentBusy}>
+          <select id="city-select" name="city" .value=${this.city} ?disabled=${this.agentBusy}>
             <option value="臺北">臺北</option>
             <option value="臺中">臺中</option>
             <option value="高雄">高雄</option>
@@ -575,58 +569,59 @@ class DayfoldApp extends LitElement {
       </form>`;
     }
 
-    return html`<form class="mode-form task-form" @submit=${this.submitTask}>
-      <label class="mode-label" for="assistant-mode">使用方式</label>
-      <select id="assistant-mode" class="mode-select" .value=${this.mode} ?disabled=${this.agentBusy} @change=${(event) => this.selectMode(event.target.value)}>
-        <option value="sample">範例 · 免模型</option>
-        <option value="ollama">本機 Ollama</option>
-      </select>
-      ${this.mode === "sample" ? html`<p class="sample-task">${SAMPLE_TASK}</p>` : html`
-        <label class="mode-label task-label" for="task-prompt">任務內容</label>
-        <div class="mode-controls">
-          <input id="task-prompt" name="prompt" maxlength="200" .value=${this.prompt}
-            @input=${(event) => (this.prompt = event.target.value)} ?disabled=${this.agentBusy} />
-          <button class="primary-button" ?disabled=${this.agentBusy || !this.prompt.trim()}>
-            ${this.agentBusy ? "整理中…" : "拆解任務"}
-          </button>
-        </div>`}
+    const length = this.prompt.trim().length;
+    const tooLong = length > MAX_TASK_LENGTH;
+    return html`<form class="mode-form" @submit=${this.submitTask}>
+      <div class="mode-label">
+        <label for="task-prompt">任務內容</label>
+        <span id="task-length">${length} / ${MAX_TASK_LENGTH}</span>
+      </div>
+      <div class="mode-controls">
+        <textarea id="task-prompt" name="prompt" rows="2" required
+          aria-describedby="task-length" aria-invalid=${tooLong}
+          placeholder="例如準備週會簡報" .value=${this.prompt}
+          @input=${(event) => (this.prompt = event.target.value)}
+          @keydown=${this.onTaskKeydown} ?disabled=${this.agentBusy}></textarea>
+        <button class="primary-button" ?disabled=${this.agentBusy || !length || tooLong}>
+          ${this.agentBusy ? "整理中…" : "拆解任務"}
+        </button>
+      </div>
+      ${tooLong ? html`<p class="error-banner" role="alert">任務內容過長，請縮短至 ${MAX_TASK_LENGTH} 字以內。</p>` : ""}
     </form>`;
   }
   renderAssistantPanel() {
-    const showModelHint = this.mode === "ollama" && Boolean(this.assistantError);
-    const showWeatherSource = this.mode === "weather" && this.assistantStatus === "天氣資料已更新";
+    const showWeatherSource = this.result?.mode === "weather";
     return html`<section class="assistant-panel" aria-labelledby="assistant-heading">
             <div class="assistant-head">
               <h2 id="assistant-heading">任務助理</h2>
               ${this.agentBusy ? html`<span class="working-label" role="status">處理中…</span>` : ""}
             </div>
-            <div class="assistant-tabs" role="tablist" aria-label="助理模式">
+            <div class="assistant-tabs" role="tablist" aria-label="助理功能">
               <button
                 type="button"
                 role="tab"
-                aria-selected=${this.mode !== "weather"}
-                class=${this.mode !== "weather" ? "selected" : ""}
+                aria-selected=${this.tab === "task"}
+                class=${this.tab === "task" ? "selected" : ""}
                 ?disabled=${this.agentBusy}
-                @click=${() => this.selectMode(this.mode === "weather" ? "sample" : this.mode)}
+                @click=${() => this.selectTab("task")}
               >
                 拆解任務</button
               ><button
                 type="button"
                 role="tab"
-                aria-selected=${this.mode === "weather"}
-                class=${this.mode === "weather" ? "selected" : ""}
+                aria-selected=${this.tab === "weather"}
+                class=${this.tab === "weather" ? "selected" : ""}
                 ?disabled=${this.agentBusy}
-                @click=${() => this.selectMode("weather")}
+                @click=${() => this.selectTab("weather")}
               >
                 天氣查詢
               </button>
             </div>
             ${this.renderAssistantForm()}
             <div class="assistant-output">
-              <p class="output-status" role="status">${this.assistantStatus}${this.virtualThread === true ? html` <span class="thread-note">· 虛擬執行緒</span>` : ""}</p>
+              <p class="output-status" role="status">${this.assistantStatus}${this.result?.virtualThread === true ? html` <span class="thread-note">· 虛擬執行緒</span>` : ""}</p>
               ${this.answer ? html`<p class="assistant-answer">${this.answer}</p>` : ""}
               ${this.assistantError ? html`<p class="error-banner" role="alert">${this.assistantError}</p>` : ""}
-              ${showModelHint ? html`<p class="model-hint">請確認本機 Ollama 已啟動，並下載應用程式設定的模型，再重新送出。</p>` : ""}
               <div id="assistant-surface" class="a2ui-host"></div>
               ${showWeatherSource ? html`<a class="source-link" href="https://open-meteo.com/en/docs#current" target="_blank" rel="noreferrer">天氣資料說明 ↗</a>` : ""}
             </div>

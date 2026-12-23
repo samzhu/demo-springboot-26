@@ -1,0 +1,77 @@
+package com.example.demo.assistant;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import com.example.demo.assistant.AssistantController.AgentRequest;
+import com.example.demo.assistant.AssistantController.ForwardedProps;
+import com.example.demo.assistant.AssistantController.Message;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.mock.env.MockEnvironment;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** 直接讀取模擬模式的 SSE 回應，不另啟 Spring 上下文或容器。 */
+class MockAssistantTests {
+
+	private final JsonMapper json = JsonMapper.builder().build();
+	private final ObjectProvider<ChatClient.Builder> clients = mock();
+	private final WeatherService weather = mock();
+	private final AssistantController assistant;
+
+	MockAssistantTests() {
+		var environment = new MockEnvironment();
+		environment.setActiveProfiles("dev", "mock", "local");
+		assistant = new AssistantController(json, clients, weather, environment);
+	}
+
+	@Test
+	void mockSuggestionsUseTheTaskAndIdentifyTheSimulation() throws Exception {
+		var events = run("準備旅行", null);
+		assertThat(events).extracting(event -> event.path("type").asString())
+				.containsExactly("RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT",
+						"TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
+						"ACTIVITY_SNAPSHOT", "RUN_FINISHED");
+		assertThat(events.getLast().at("/result/mode").asString()).isEqualTo("mock");
+		assertThat(events.get(6).at("/content/a2ui_operations/1/updateComponents/components/1/title").asString())
+				.isEqualTo("確認「準備旅行」的目標與期限");
+		verifyNoInteractions(clients);
+	}
+
+	@Test
+	void longMultilineTaskStillProducesThreeValidTodoTitles() throws Exception {
+		var events = run("出發\n" + "🌱".repeat(98), new ForwardedProps("task"));
+		var components = events.get(6).at("/content/a2ui_operations/1/updateComponents/components");
+		assertThat(components.valueStream().skip(1).map(step -> step.path("title").asString()).toList())
+				.hasSize(3).allSatisfy(title -> assertThat(title).contains("出發 🌱").doesNotContain("\n", "\uFFFD")
+						.hasSizeLessThanOrEqualTo(200));
+	}
+
+	/** mock 只替換任務來源，查詢天氣仍會呼叫氣象服務。 */
+	@Test
+	void mockProfileKeepsWeatherQueriesIndependentOfTheModel() throws Exception {
+		when(weather.current("臺中")).thenReturn(new WeatherService.Current(
+				"臺中", "2026-12-22T10:00", "多雲", 22.5, 70, 8.2));
+
+		var events = run("臺中", new ForwardedProps("weather"));
+		assertThat(events.getLast().at("/result/mode").asString()).isEqualTo("weather");
+		assertThat(events.get(1).toString()).contains("臺中天氣", "22.5 °C").doesNotContain("SuggestionStep");
+		verifyNoInteractions(clients);
+	}
+
+	private List<JsonNode> run(String content, ForwardedProps props) throws Exception {
+		var input = new AgentRequest("thread", "run", "1.0", List.of(new Message("id", "user", content)), props);
+		var output = new ByteArrayOutputStream();
+		assistant.run(input).getBody().writeTo(output);
+		return output.toString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("data: "))
+				.map(line -> json.readTree(line.substring(6))).toList();
+	}
+}

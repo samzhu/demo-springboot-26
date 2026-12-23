@@ -2,6 +2,7 @@ package com.example.demo;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -11,14 +12,18 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.example.demo.assistant.WeatherService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -26,9 +31,9 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -43,6 +48,7 @@ import tools.jackson.databind.ObjectMapper;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
+@MockitoBean(types = {ChatModel.class, WeatherService.class}, enforceOverride = true)
 class AssistantTests {
 
 	@Autowired
@@ -51,10 +57,10 @@ class AssistantTests {
 	@Autowired
 	ObjectMapper json;
 
-	@MockitoBean
+	@Autowired
 	WeatherService weather;
 
-	@MockitoBean(enforceOverride = true)
+	@Autowired
 	ChatModel chatModel;
 
 	@LocalServerPort
@@ -96,10 +102,15 @@ class AssistantTests {
 		}
 	}
 
-	/** 固定範例以多個 delta 傳字，再用 snapshot 描述卡片，整段不寫入 Todo。 */
+	/** 省略 forwardedProps 時直接拆解任務，透過模型串流產生建議，整段不寫入 Todo。 */
 	@Test
-	void sampleStreamsAgUiAndA2uiOnVirtualThreadWithoutWritingTodos() throws Exception {
-		List<JsonNode> events = events(post("sample", "準備週會簡報"));
+	void defaultTaskStreamsAgUiAndA2uiOnVirtualThreadWithoutWritingTodos() throws Exception {
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(
+				chatResponse("整理本週完成事項與數據\n"), chatResponse("確認下週目標\n"), chatResponse("製作簡報")));
+
+		List<JsonNode> events = events(post(null, "準備週會簡報"));
+		verify(chatModel).stream(any(Prompt.class));
+		assertThat(events.getLast().at("/result/mode").asString()).isEqualTo("ollama");
 		assertThat(events).extracting(event -> event.path("type").asString())
 				.containsExactly("RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT",
 						"TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
@@ -133,20 +144,16 @@ class AssistantTests {
 	}
 
 	/**
-	 * mock 模型分段輸出，驗證後端會重組 A2UI 標題，HTTP 測試不代表瀏覽器行為。
+	 * 模型可能先回覆前言。文字事件應保留原文，A2UI 卡片則只顯示完整的清單項目。
 	 */
 	@Test
 	void ollamaReassemblesStreamedSuggestionsWithoutSavingThem() throws Exception {
-		List<String> deltas = List.of("1. 整理週", "會重點\n- 確認負責人與期限\n3) 寄", "出會議紀錄");
+		List<String> deltas = List.of("好的，以下是三個具體行動：\n\n1. 整理週",
+				"會重點\n- 確認負責人與期限\n3) 寄", "出會議紀錄");
 		when(chatModel.stream(any(Prompt.class)))
 				.thenReturn(Flux.fromIterable(deltas).map(AssistantTests::chatResponse));
 
-		List<JsonNode> events = events(post("ollama", "準備週會簡報"));
-		verify(chatModel).stream(any(Prompt.class));
-		assertThat(events).extracting(event -> event.path("type").asString())
-				.containsExactly("RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT",
-						"TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
-						"ACTIVITY_SNAPSHOT", "RUN_FINISHED");
+		List<JsonNode> events = events(post("task", "準備週會簡報"));
 		assertThat(events.subList(2, 5)).extracting(event -> event.path("delta").asString())
 				.containsExactlyElementsOf(deltas);
 		List<JsonNode> components = events.get(6).path("content").path("a2ui_operations")
@@ -157,6 +164,54 @@ class AssistantTests {
 		client.get().uri("/api/todos").exchange().expectStatus().isOk().expectBody().json("[]");
 	}
 
+	/** 輸入上限和 Todo 標題上限分開，確認長任務會完整傳給模型。 */
+	@Test
+	void passesTheEntireLongTaskToTheModel() {
+		String task = "整理旅程\n".repeat(399) + "確認回程票";
+		assertThat(task).hasSize(2_000);
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(chatResponse("查詢回程車次")));
+
+		assertThat(post(null, task)).contains("查詢回程車次", "RUN_FINISHED");
+		verify(chatModel).stream(argThat((Prompt prompt) -> task.equals(prompt.getUserMessage().getText())));
+	}
+
+	/** 超過上限時應在開啟 SSE 之前拒絕請求。 */
+	@Test
+	void rejectsOversizedTaskBeforeStreaming() {
+		client.post().uri("/api/agent").contentType(MediaType.APPLICATION_JSON)
+				.accept(MediaType.TEXT_EVENT_STREAM)
+				.body(Map.of("threadId", "t", "runId", "r", "protocolVersion", "1.0",
+						"messages", List.of(Map.of("id", "m", "role", "user", "content", "字".repeat(2_001)))))
+				.exchange().expectStatus().isBadRequest()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody().jsonPath("$.status").isEqualTo(400);
+	}
+
+	/** 清單編號和換行也佔用回覆空間，三條合法標題都應保留。 */
+	@Test
+	void keepsThreeFullLengthTitlesWithListFormatting() throws Exception {
+		String first = "甲".repeat(200);
+		String second = "乙".repeat(200);
+		String third = "丙".repeat(200);
+		String reply = "1. " + first + "\n2. " + second + "\n3. " + third;
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(chatResponse(reply)));
+
+		var events = events(post(null, "整理三項工作"));
+		assertThat(events.getLast().path("type").asString()).isEqualTo("RUN_FINISHED");
+		var components = events.get(events.size() - 2).at("/content/a2ui_operations/1/updateComponents/components");
+		assertThat(components.valueStream().skip(1).map(item -> item.path("title").asString()).toList())
+				.containsExactly(first, second, third);
+	}
+
+	/** 模型已啟動但回應過慢時，使用者應收到逾時提示。 */
+	@Test
+	void reportsModelTimeoutWithoutExposingProviderDetails() {
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.error(new TimeoutException("provider details")));
+
+		assertThat(post(null, "安排台南旅行")).contains("RUN_ERROR", "逾時")
+				.doesNotContain("provider details", "下載", "RUN_FINISHED");
+	}
+
 	/** 串流中斷時送出 RUN_ERROR，並確認供應商錯誤細節不會出現在回應。 */
 	@Test
 	void ollamaFailureEndsRunWithoutExposingProviderDetails() {
@@ -164,7 +219,7 @@ class AssistantTests {
 				.thenReturn(Flux.concat(Flux.just(chatResponse("部分回覆")),
 						Flux.error(new IllegalStateException("provider secret detail"))));
 
-		String response = post("ollama", "準備週會簡報");
+		String response = post("task", "準備週會簡報");
 		verify(chatModel).stream(any(Prompt.class));
 		assertThat(response).contains("RUN_STARTED", "TEXT_MESSAGE_START", "部分回覆", "RUN_ERROR")
 				.doesNotContain("RUN_FINISHED", "ACTIVITY_SNAPSHOT", "provider secret detail");
@@ -180,6 +235,7 @@ class AssistantTests {
 				.containsExactly("RUN_STARTED", "ACTIVITY_SNAPSHOT", "RUN_FINISHED");
 		assertThat(events.getFirst().path("threadId").asString()).isEqualTo("thread-test");
 		assertThat(events.getLast().path("runId").asString()).isEqualTo("run-test");
+		assertThat(events.getLast().at("/result/mode").asString()).isEqualTo("weather");
 		assertThat(events.get(1).path("content").path("a2ui_operations").size()).isEqualTo(2);
 		assertThat(events.get(1).toString()).contains("臺北天氣", "多雲", "22.5 °C", "70%",
 				"8.2 km/h", "資料時間", "Open-Meteo");
@@ -197,14 +253,18 @@ class AssistantTests {
 		assertThat(response).contains("RUN_STARTED", "RUN_ERROR").doesNotContain("RUN_FINISHED", "ACTIVITY_SNAPSHOT");
 	}
 
-	@Test
-	void rejectsUnsupportedRequestBeforeStreaming() {
+	/** 用戶端只能指定操作，不能透過請求指定模型、模擬回覆或舊版固定範例。 */
+	@ParameterizedTest
+	@ValueSource(strings = {"other", "mock", "ollama", "sample"})
+	void rejectsUnsupportedRequestBeforeStreaming(String mode) {
 		client.post().uri("/api/agent").contentType(MediaType.APPLICATION_JSON)
 				.accept(MediaType.TEXT_EVENT_STREAM)
 				.body(Map.of("threadId", "t", "runId", "r", "protocolVersion", "1.0",
 						"messages", java.util.List.of(Map.of("id", "m", "role", "user", "content", "任務")),
-						"forwardedProps", Map.of("mode", "other")))
-				.exchange().expectStatus().isBadRequest();
+						"forwardedProps", Map.of("mode", mode)))
+				.exchange().expectStatus().isBadRequest()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody().jsonPath("$.status").isEqualTo(400);
 	}
 
 	@Test
@@ -213,7 +273,7 @@ class AssistantTests {
 				.accept(MediaType.TEXT_EVENT_STREAM)
 				.body(Map.of("threadId", "t", "runId", "r", "protocolVersion", "1.0",
 						"messages", java.util.List.of(Map.of("id", "", "role", "user", "content", "任務")),
-						"forwardedProps", Map.of("mode", "sample")))
+						"forwardedProps", Map.of("mode", "task")))
 				.exchange().expectStatus().isBadRequest();
 	}
 
@@ -223,21 +283,25 @@ class AssistantTests {
 				.accept(MediaType.TEXT_EVENT_STREAM)
 				.body(Map.of("threadId", "t", "runId", "r", "protocolVersion", "1.0",
 						"messages", Collections.singletonList(null),
-						"forwardedProps", Map.of("mode", "sample")))
+						"forwardedProps", Map.of("mode", "task")))
 				.exchange().expectStatus().isBadRequest();
 	}
 
 	/** 送出符合 AG-UI 的 HTTP request，並回傳原始 SSE，保留事件線上格式供斷言。
-	 * @param mode 本次助理模式
+	 * @param mode 助理操作，傳入 null 時省略 forwardedProps
 	 * @param prompt 使用者訊息內容
 	 * @return HTTP 回應中的 SSE 文字
 	 */
 	private String post(String mode, String prompt) {
+		Map<String, Object> input = new LinkedHashMap<>();
+		input.put("threadId", "thread-test");
+		input.put("runId", "run-test");
+		input.put("protocolVersion", "1.0");
+		input.put("messages", List.of(Map.of("id", "message-test", "role", "user", "content", prompt)));
+		if (mode != null) input.put("forwardedProps", Map.of("mode", mode));
+
 		return client.post().uri("/api/agent").contentType(MediaType.APPLICATION_JSON)
-				.accept(MediaType.TEXT_EVENT_STREAM)
-				.body(Map.of("threadId", "thread-test", "runId", "run-test", "protocolVersion", "1.0",
-						"messages", java.util.List.of(Map.of("id", "message-test", "role", "user", "content", prompt)),
-						"forwardedProps", Map.of("mode", mode)))
+				.accept(MediaType.TEXT_EVENT_STREAM).body(input)
 				.exchange().expectStatus().isOk().expectHeader()
 				.contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM)
 				.expectBody(String.class).returnResult().getResponseBody();

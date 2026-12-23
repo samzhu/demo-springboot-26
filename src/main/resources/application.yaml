@@ -1,13 +1,22 @@
 spring:
   application:
     name: demo
-  profiles:
-    # 未明確指定 profile 時，載入開發與本機服務設定
-    default: dev,local
   threads:
     # 使用 JDK 虛擬執行緒處理支援的請求工作
     virtual:
       enabled: true
+  ai:
+    ollama:
+      chat:
+        # 與 scripts/pull-ollama-model.sh 的預設模型保持一致
+        model: TwinkleAI/gemma-3-4B-T1-it
+        # 降低取樣的隨機性，讓相同任務的示範結果較一致。
+        temperature: 0
+        # 上下文包含系統提示、使用者輸入與回覆。生成上限只計算回覆。
+        num-ctx: 8192
+        num-predict: 1024
   mvc:
+    async:
+      request-timeout: 2m
     problemdetails:
       enabled: true

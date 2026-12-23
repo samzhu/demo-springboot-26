@@ -1,6 +1,26 @@
 spring:
   config:
+    activate:
+      # 只有未使用模擬回覆的開發環境才啟動 Ollama。
+      on-profile: "!mock"
+  docker:
+    compose:
+      profiles:
+        active: [ollama]
+  ai:
+    ollama:
+      chat:
+        # 本機容器使用 CPU 推論。用滿所有核心反而可能逾時，實測見 docs/crud-research.md。
+        num-thread: 6
+---
+spring:
+  config:
+    # 放在最後一段，讓本機設定可覆寫上方的推論執行緒數。
     import: "optional:file:./config/application-secrets.properties"
+  sql:
+    init:
+      # 開發資料庫啟動時建立 schema
+      mode: always
 logging:
   level:
     # 開發時可對照 CRUD 查詢結果與缺漏識別值
