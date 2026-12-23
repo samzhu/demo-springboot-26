@@ -21,6 +21,41 @@
 
 Spring AI Ollama chat 的 `model` 和 `num-predict` 是直接的 `spring.ai.ollama.chat.*` 屬性。此專案設定為 `spring.ai.ollama.chat.model` 和 `spring.ai.ollama.chat.num-predict`。Spring AI 2.1.1 預設 pull strategy 為 `never`，所以啟動不會自動下載模型。可在[官方 Ollama chat 文件](https://docs.spring.io/spring-ai/reference/integrations/models/ollama/chat.html)查看屬性名。一般測試不需要模型，因為會在 Spring test context 裡覆寫 `ChatModel`。
 
+## 為什麼不能直接用 HTMX 訂閱 `/api/agent`？
+
+兩種做法都能用 SSE 傳送更新，發出請求的方式和瀏覽器收到的資料卻不同。這個範例用 Lit 顯示 A2UI 元件。若頁面由伺服器產生，也可以考慮 [Spring MVC 的 HTML 片段](https://docs.spring.io/spring-framework/reference/web/webmvc-view/mvc-fragments.html)與 [HTMX 的 SSE 擴充套件](https://htmx.org/extensions/sse/)。
+
+| 步驟 | 目前的 AG-UI 與 A2UI | 可選的 HTMX 方案 |
+| --- | --- | --- |
+| 發出請求 | `HttpAgent` 以 `POST /api/agent` 送出 JSON | 瀏覽器的 `EventSource` 以 GET 訂閱既有工作 |
+| 更新畫面 | 讀取 SSE `data` 內的 JSON，依 `type` 處理文字或 A2UI 快照 | 依 SSE 的 `event` 名稱，將 `data` 內的 HTML 片段放入指定區域 |
+| 結束串流 | `RUN_FINISHED` 或 `RUN_ERROR` 結束本次執行 | 以下範例約定收到 `done` 時關閉連線 |
+
+`TEXT_MESSAGE_END` 只代表一則文字訊息結束。此時若關閉連線，就收不到下一筆 `ACTIVITY_SNAPSHOT`，畫面也不會出現建議卡片。
+
+以下是替代方案的示意。專案沒有實作這個 GET 端點。假設表單 POST 已建立工作 `abc`，回傳的 HTML 可以這樣指定訂閱位置和更新目標。
+
+```html
+<section hx-ext="sse" sse-connect="/chat/runs/abc/events" sse-close="done">
+  <div sse-swap="answer"></div>
+</section>
+```
+
+伺服器可用 [Thymeleaf 的 `th:text`](https://www.thymeleaf.org/doc/tutorials/3.1/usingthymeleaf.html#unescaped-text) 跳脫模型文字。若回覆是 `demo<b>`，下面的 `answer` 事件會讓頁面顯示原文。每筆 SSE 事件都以空行結束。
+
+```text
+event: answer
+data: <span>demo&lt;b&gt;</span>
+
+event: done
+data: ok
+
+```
+
+重連時，GET 先檢查目前工作階段是否擁有這次執行，再以最新的完整快照取代舊內容，接著送出後續更新。只有建立工作的 POST 才啟動推論，重連不會讓模型重跑。
+
+先前的獨立實驗用固定回覆驗證了 HTML 跳脫，也觀察到關閉 Stream-Source 時，模擬的上游訂閱收到 `cancel()`。瀏覽器重連和斷線後模型是否停止推論仍須分別測試。
+
 ## A2UI action 的信任邊界
 
 伺服器傳 A2UI 元件資料。`SuggestionStep` 把 title 當文字顯示。按鈕觸發本地 action callback，頁面檢查非空白 title 後用 Todo REST API 建立資料。建議資料只會在使用者點擊後寫入 PostgreSQL。Todo API 會再次驗證輸入。
