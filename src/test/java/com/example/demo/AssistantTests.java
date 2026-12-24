@@ -3,7 +3,10 @@ package com.example.demo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.net.URI;
@@ -19,9 +22,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import com.example.demo.assistant.ChatModelFactory;
 import com.example.demo.assistant.WeatherService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -31,8 +36,11 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -48,7 +56,7 @@ import tools.jackson.databind.ObjectMapper;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
-@MockitoBean(types = {ChatModel.class, WeatherService.class}, enforceOverride = true)
+@MockitoBean(types = {ChatModelFactory.class, WeatherService.class}, enforceOverride = true)
 class AssistantTests {
 
 	@Autowired
@@ -61,7 +69,15 @@ class AssistantTests {
 	WeatherService weather;
 
 	@Autowired
-	ChatModel chatModel;
+	ChatModelFactory models;
+
+	@Value("${spring.ai.ollama.base-url}")
+	String ollamaUrl;
+
+	@Value("${spring.ai.ollama.chat.model}")
+	String defaultModel;
+
+	private final ChatModel chatModel = mock();
 
 	@LocalServerPort
 	int port;
@@ -69,6 +85,7 @@ class AssistantTests {
 	/** 提供模型選項，讓各測試只需設定自己要觀察的串流回應。 */
 	@BeforeEach
 	void configureMockChatModelDefaults() {
+		when(models.open(any(), any(), any(), any())).thenReturn(new ChatModelFactory.Session(chatModel, () -> {}));
 		when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
 	}
 
@@ -253,7 +270,98 @@ class AssistantTests {
 		assertThat(response).contains("RUN_STARTED", "RUN_ERROR").doesNotContain("RUN_FINISHED", "ACTIVITY_SNAPSHOT");
 	}
 
-	/** 用戶端只能指定操作，不能透過請求指定模型、模擬回覆或舊版固定範例。 */
+	/** 選單使用套件內的 ID，開啟頁面不需要供應商金鑰，也不會發出模型請求。 */
+	@Test
+	void listsChoicesWithoutCallingProviders() {
+		client.get().uri("/api/agent/models").exchange().expectStatus().isOk()
+				.expectBody().jsonPath("$.mock").isEqualTo(false)
+				.jsonPath("$.ollamaUrl").isEqualTo(ollamaUrl)
+				.jsonPath("$.models.ollama[0]").isEqualTo(defaultModel)
+				.jsonPath("$.models.openai[0]").isEqualTo("gpt-5.4-mini")
+				.jsonPath("$.models.anthropic[0]").isEqualTo("claude-haiku-5-5")
+				.jsonPath("$.models['google-genai'][0]").isEqualTo("gemini-3.5-flash-lite");
+		verifyNoInteractions(models);
+	}
+
+	/** 只有查詢按鈕使用這個端點。刷新時直接回傳伺服器清單，不混入預設選項。 */
+	@Test
+	void looksUpInstalledModelsAtTheEnteredAddress() {
+		String url = "http://localhost:11434";
+		when(models.installedModels(url)).thenReturn(List.of("custom:3b", "local:latest")).thenReturn(List.of());
+		client.get().uri("/api/agent/ollama/models?url={url}", url).exchange().expectStatus().isOk()
+				.expectBody(String[].class).isEqualTo(new String[]{"custom:3b", "local:latest"});
+		client.get().uri("/api/agent/ollama/models?url={url}", url).exchange().expectStatus().isOk()
+				.expectBody().json("[]");
+	}
+
+	/** 服務離線與伺服器沒有安裝模型是兩種不同的狀態。 */
+	@Test
+	void reportsLookupFailureWithoutExposingTheServerResponse() {
+		when(models.installedModels(ollamaUrl)).thenThrow(new IllegalStateException("private upstream detail"));
+		var body = client.get().uri("/api/agent/ollama/models?url={url}", ollamaUrl).exchange()
+				.expectStatus().isEqualTo(502).expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(String.class).returnResult().getResponseBody();
+		assertThat(body).contains("無法讀取模型清單").doesNotContain("private upstream detail");
+	}
+
+	/** 一次送出一個任務，切換供應商後不會沿用上一個金鑰或端點。 */
+	@Test
+	void sendsOneRequestToEachSelectedProvider() {
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(chatResponse("查詢車次")));
+		var choices = List.of(
+				Map.of("provider", "openai", "model", "gpt-5.4-mini"),
+				Map.of("provider", "anthropic", "model", "claude-haiku-5-5"),
+				Map.of("provider", "google-genai", "model", "gemini-3.5-flash-lite"),
+				Map.of("provider", "ollama", "model", "gemma3", "ollamaUrl", "http://localhost:11434"),
+				Map.of("provider", "openai", "model", "gpt-5.4"));
+		for (int i = 0; i < choices.size(); i++) {
+			var choice = choices.get(i);
+			String key = choice.containsKey("ollamaUrl") ? null : "test-only-secret-" + i;
+			var result = postTask(choice, "安排旅行", key).expectStatus().isOk()
+					.expectBody(String.class).returnResult().getResponseBody();
+			assertThat(result).contains("RUN_FINISHED", "查詢車次", choice.get("provider"))
+					.doesNotContain("test-only-secret-", "RUN_ERROR");
+			verify(models).open(choice.get("provider"), choice.get("model"), choice.get("ollamaUrl"), key);
+			verifyNoMoreInteractions(models);
+		}
+	}
+
+	@Test
+	void rejectsIncompleteOrMixedSettingsBeforeStreaming() {
+		var cloud = Map.of("provider", "openai", "model", "gpt-5.4-mini");
+		postTask(cloud, "任務", null).expectStatus().isBadRequest();
+		postTask(Map.of("provider", "anthropic", "model", "gpt-5.4-mini"), "任務", "secret")
+				.expectStatus().isBadRequest();
+		postTask(Map.of("provider", "openai", "model", "gpt-5.4-mini", "ollamaUrl", "http://localhost:11434"),
+				"任務", "secret").expectStatus().isBadRequest();
+		postTask(Map.of("provider", "ollama"), "任務", "secret").expectStatus().isBadRequest();
+		postTask(Map.of("mode", "weather"), "臺北", "secret").expectStatus().isBadRequest();
+		verifyNoInteractions(models, weather);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"http://example.org:11434", "http://127.0.0.1:11434/other", "http://127.0.0.1:11434@example.org"})
+	void rejectsUnapprovedOllamaUrlsForBothOperations(String url) {
+		postTask(Map.of("provider", "ollama", "ollamaUrl", url), "任務", null)
+				.expectStatus().isBadRequest().expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+		client.get().uri("/api/agent/ollama/models?url={url}", url).exchange().expectStatus().isBadRequest();
+		verifyNoInteractions(models);
+	}
+
+	/** 即使上游的例外包含金鑰，也只能記錄錯誤類型。 */
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	void cloudFailureDoesNotExposeTheKeyOrRetryAnotherProvider(CapturedOutput output) {
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.error(new IllegalStateException("test-only-secret")));
+		var response = postTask(Map.of("provider", "openai", "model", "gpt-5.4-mini"), "任務", "test-only-secret")
+				.expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
+		assertThat(response).contains("RUN_ERROR", "API Key").doesNotContain("test-only-secret", "RUN_FINISHED");
+		assertThat(output.getAll()).contains("RUN_ERROR").doesNotContain("test-only-secret");
+		verify(models).open("openai", "gpt-5.4-mini", null, "test-only-secret");
+		verifyNoMoreInteractions(models);
+	}
+
+	/** 操作與供應商是獨立欄位，不能透過 mode 切換供應商或開啟模擬。 */
 	@ParameterizedTest
 	@ValueSource(strings = {"other", "mock", "ollama", "sample"})
 	void rejectsUnsupportedRequestBeforeStreaming(String mode) {
@@ -293,18 +401,22 @@ class AssistantTests {
 	 * @return HTTP 回應中的 SSE 文字
 	 */
 	private String post(String mode, String prompt) {
+		return postTask(mode == null ? Map.of() : Map.of("mode", mode), prompt, null)
+				.expectStatus().isOk().expectHeader().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM)
+				.expectBody(String.class).returnResult().getResponseBody();
+	}
+
+	private RestTestClient.ResponseSpec postTask(Map<String, String> props, String prompt, String apiKey) {
 		Map<String, Object> input = new LinkedHashMap<>();
 		input.put("threadId", "thread-test");
 		input.put("runId", "run-test");
 		input.put("protocolVersion", "1.0");
 		input.put("messages", List.of(Map.of("id", "message-test", "role", "user", "content", prompt)));
-		if (mode != null) input.put("forwardedProps", Map.of("mode", mode));
-
-		return client.post().uri("/api/agent").contentType(MediaType.APPLICATION_JSON)
-				.accept(MediaType.TEXT_EVENT_STREAM).body(input)
-				.exchange().expectStatus().isOk().expectHeader()
-				.contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM)
-				.expectBody(String.class).returnResult().getResponseBody();
+		if (!props.isEmpty()) input.put("forwardedProps", props);
+		var request = client.post().uri("/api/agent").contentType(MediaType.APPLICATION_JSON)
+				.accept(MediaType.TEXT_EVENT_STREAM);
+		if (apiKey != null) request.header("X-API-Key", apiKey);
+		return request.body(input).exchange();
 	}
 
 	/**

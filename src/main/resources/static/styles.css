@@ -128,6 +128,33 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 .assistant-tabs button { flex: 1; min-height: 35px; border: 0; border-radius: 7px; background: transparent; color: #596a84; font-size: 13px; cursor: pointer; }
 .assistant-tabs button.selected { background: #fff; color: #344a72; font-weight: 650; box-shadow: 0 1px 3px rgb(34 54 86 / 10%); }
 .mode-form { padding-bottom: 14px; border-bottom: 1px solid #edf0f5; }
+.model-fields { display: grid; grid-template-columns: minmax(128px, .8fr) minmax(0, 1.5fr); gap: 12px 10px; margin-bottom: 14px; }
+.model-fields label { min-width: 0; color: #53647e; font-size: 13px; font-weight: 600; }
+.model-fields .connection { grid-column: 1 / -1; min-width: 0; }
+.model-fields .connection label { display: block; }
+.model-fields input, .model-fields select { width: 100%; min-width: 0; height: 39px; margin-top: 6px; border: 1px solid #dfe6f0; border-radius: 8px; padding: 0 10px; color: #35435a; background: #fff; font-size: 13px; font-weight: 400; }
+.model-fields select { cursor: pointer; text-overflow: ellipsis; }
+#model-ollama, #model-ollama option.available { color: #111; }
+#model-ollama.missing, #model-ollama option.missing { color: #707783; }
+#model-ollama option:last-child { color: var(--blue-dark); }
+/* 支援可自訂選單的瀏覽器直接繪製選項；其他瀏覽器仍能讀到「未安裝」文字。 */
+@supports (appearance: base-select) {
+  #model-ollama, #model-ollama::picker(select) { appearance: base-select; }
+  #model-ollama { align-items: center; overflow: hidden; white-space: nowrap; }
+  #model-ollama::picker(select) {
+    max-height: min(45vh, 320px);
+    max-width: calc(100vw - 32px);
+    border: 1px solid #dfe6f0;
+    border-radius: 9px;
+    padding: 4px;
+    box-shadow: 0 8px 22px rgb(41 64 104 / 12%);
+  }
+  #model-ollama option { padding: 9px; border-radius: 6px; font-size: 13px; overflow-wrap: anywhere; }
+  #model-ollama option:is(:checked, :hover, :focus) { background: #edf3ff; }
+}
+.model-fields .text-action { flex: none; height: 39px; padding-inline: 13px; }
+.model-hint { display: block; margin: 7px 0 0; font-size: 12px; line-height: 1.6; color: #596a84; }
+.mode-form > .model-hint { margin: 0 0 12px; }
 .mode-label { display: flex; justify-content: space-between; margin-bottom: 6px; color: #53647e; font-size: 13px; font-weight: 600; }
 #task-length { font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .mode-controls { display: flex; align-items: flex-end; gap: 8px; }
@@ -172,4 +199,7 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
   .hero-art { right: -30px; width: 105%; }
   .todo-actions { gap: 0; }
   .icon-button { width: 30px; }
+}
+@media (max-width: 470px), (min-width: 761px) and (max-width: 960px) {
+  .model-fields { grid-template-columns: minmax(0, 1fr); }
 }

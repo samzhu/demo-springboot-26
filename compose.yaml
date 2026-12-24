@@ -3,7 +3,8 @@ services:
     image: 'ollama/ollama:latest'
     profiles: [ollama]
     ports:
-      - '11434'
+      # 僅在本機發布，與任務助理預填的連線位址一致。
+      - '127.0.0.1:${OLLAMA_PORT:-11434}:11434'
     volumes:
       - ollama-models:/root/.ollama
   postgres:

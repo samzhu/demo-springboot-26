@@ -16,6 +16,20 @@ const BASIC_CATALOG_ID =
 const SUGGESTION_CATALOG_ID = "urn:dayfold:todo:v1";
 const MAX_TASK_LENGTH = 2_000;
 const TASK_HINT = "任務內容可以修改，拆解後可將步驟加入待辦。";
+const PROVIDERS = {
+  ollama: "Ollama",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  "google-genai": "Google GenAI",
+};
+const CLOUD_PROVIDERS = Object.keys(PROVIDERS).filter((id) => id !== "ollama");
+const CUSTOM_MODEL = "__custom__";
+
+// Ollama 省略標籤時使用 latest。比對時忽略大小寫，送出時保留伺服器提供的完整名稱。
+function modelKey(name) {
+  return name.toLowerCase().replace(/:latest$/, "");
+}
+
 const EVENT_LABELS = {
   RUN_STARTED: "助理開始執行",
   TEXT_MESSAGE_START: "文字訊息開始",
@@ -140,6 +154,14 @@ class DayfoldApp extends LitElement {
     agentBusy: { state: true },
     tab: { state: true },
     prompt: { state: true },
+    modelMenu: { state: true },
+    provider: { state: true },
+    ollamaUrl: { state: true },
+    ollamaModel: { state: true },
+    customModel: { state: true },
+    installedModels: { state: true },
+    loadingModels: { state: true },
+    modelHint: { state: true },
     city: { state: true },
     assistantStatus: { state: true },
     answer: { state: true },
@@ -163,6 +185,13 @@ class DayfoldApp extends LitElement {
     this.agentBusy = false;
     this.tab = "task";
     this.prompt = "安排台南旅行";
+    this.provider = "ollama";
+    this.ollamaUrl = "";
+    this.ollamaModel = "";
+    this.customModel = "";
+    this.installedModels = null;
+    this.loadingModels = false;
+    this.modelHint = "";
     this.city = "臺北";
     this.assistantStatus = TASK_HINT;
     this.answer = "";
@@ -201,6 +230,7 @@ class DayfoldApp extends LitElement {
         timeZone: "Asia/Taipei",
       }).format(new Date());
     this.loadTodos();
+    this.loadModelMenu();
   }
   async api(path, options = {}) {
     const response = await fetch(path, {
@@ -309,7 +339,48 @@ class DayfoldApp extends LitElement {
     const title = this.editTitle.trim();
     if (title) await this.saveTodo(todo, title, todo.completed, "重新命名失敗");
   }
-  async runAgent(content) {
+  async loadModelMenu() {
+    try {
+      // 此端點只傳回可選模型，不會自動呼叫 Ollama 或任何雲端服務。
+      this.modelMenu = await this.api("/api/agent/models");
+      this.ollamaUrl = this.modelMenu.ollamaUrl ?? "";
+      this.ollamaModel = this.modelMenu.models.ollama?.[0] ?? "";
+    } catch {
+      this.assistantError = "無法載入模型選項，請重新整理頁面。";
+    }
+  }
+  get ollamaBaseUrl() {
+    return this.ollamaUrl.trim().replace(/\/$/, "");
+  }
+  async loadInstalledModels() {
+    const url = this.querySelector("#ollama-url");
+    if (!url.reportValidity() || this.loadingModels) return;
+    this.loadingModels = true;
+    this.modelHint = "";
+    try {
+      const params = new URLSearchParams({ url: this.ollamaBaseUrl });
+      const names = await this.api(`/api/agent/ollama/models?${params}`);
+      this.installedModels = new Map(names.map((name) => [modelKey(name), name]));
+      this.ollamaModel = this.installedModels.get(modelKey(this.ollamaModel)) ?? this.ollamaModel;
+      this.modelHint = names.length ? `已查到 ${this.installedModels.size} 個模型，灰字表示未安裝。` : "伺服器尚未安裝模型。";
+    } catch {
+      this.installedModels = null;
+      this.modelHint = "無法查詢模型，請確認服務已啟動，且後端允許這個位址。";
+    } finally {
+      this.loadingModels = false;
+    }
+  }
+  get missingModel() {
+    return this.provider === "ollama" && this.ollamaModel !== CUSTOM_MODEL &&
+      this.installedModels !== null && !this.installedModels.has(modelKey(this.ollamaModel));
+  }
+  changeProvider(event) {
+    // 三家雲端各有獨立的密碼欄位，金鑰不進入 Lit 狀態。
+    for (const field of this.querySelectorAll(".provider-key")) field.value = "";
+    this.provider = event.target.value;
+    this.assistantError = "";
+  }
+  async runAgent(content, forwardedProps, apiKey) {
     if (this.agentBusy) return;
     this.agentBusy = true;
     this.assistantError = "";
@@ -328,11 +399,10 @@ class DayfoldApp extends LitElement {
       url: "/api/agent",
       threadId: this.threadId,
       initialMessages: [{ role: "user", id: crypto.randomUUID(), content }],
-      headers: { Accept: "text/event-stream" },
+      headers: { Accept: "text/event-stream", ...(apiKey ? { "X-API-Key": apiKey } : {}) },
     });
     try {
-      // 一般任務只送使用者輸入，由伺服器決定建議來源。天氣查詢才需要額外指定操作。
-      const input = this.tab === "weather" ? { runId, forwardedProps: { mode: "weather" } } : { runId };
+      const input = forwardedProps ? { runId, forwardedProps } : { runId };
       await agent.runAgent(
         input,
         {
@@ -394,14 +464,42 @@ class DayfoldApp extends LitElement {
       if (this.result.mode === "mock") {
         this.assistantStatus = "模擬結果 · 未呼叫模型";
       } else {
-        this.assistantStatus = this.tab === "weather" ? "天氣資料已更新" : "整理完成";
+        this.assistantStatus = this.tab === "weather" ? "天氣資料已更新" : `${PROVIDERS[this.result.mode]} · 整理完成`;
       }
     }
   }
+  get canSubmitTask() {
+    if (!this.modelMenu || this.agentBusy || this.loadingModels || this.missingModel) return false;
+    if (this.provider === "ollama" && this.ollamaModel === CUSTOM_MODEL && !this.customModel.trim()) return false;
+    const length = this.prompt.trim().length;
+    return length > 0 && length <= MAX_TASK_LENGTH;
+  }
   submitTask(event) {
     event.preventDefault();
+    if (!this.canSubmitTask) return;
     const task = this.prompt.trim();
-    if (task && task.length <= MAX_TASK_LENGTH) this.runAgent(task);
+    if (this.modelMenu.mock) return this.runAgent(task);
+    const provider = this.provider;
+    const fields = event.currentTarget.elements;
+    const selected = fields.namedItem(`model-${provider}`).value;
+    const model = selected === CUSTOM_MODEL ? this.customModel.trim() : selected;
+    if (selected === CUSTOM_MODEL && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/.test(model)) {
+      this.assistantError = "模型 ID 請以英文字母或數字開頭，名稱中可用 . _ : / -，不可含空白。";
+      return;
+    }
+    const props = { mode: "task", provider, model };
+    if (provider === "ollama") {
+      this.runAgent(task, { ...props, ollamaUrl: this.ollamaBaseUrl });
+      return;
+    }
+    const field = fields.namedItem(`key-${provider}`);
+    const key = field.value.trim();
+    field.value = "";
+    if (!/^[!-~]+$/.test(key) || key.includes(",")) {
+      this.assistantError = "請輸入有效的 API Key。";
+      return;
+    }
+    this.runAgent(task, props, key);
   }
   onTaskKeydown(event) {
     // 保留 Shift+Enter 換行，也讓中文輸入法先完成選字。
@@ -416,7 +514,7 @@ class DayfoldApp extends LitElement {
       new FormData(event.currentTarget).get("city") || "臺北",
     );
     this.city = city;
-    this.runAgent(city);
+    this.runAgent(city, { mode: "weather" });
   }
   async submitTodo(event) {
     event.preventDefault();
@@ -554,6 +652,82 @@ class DayfoldApp extends LitElement {
             ${this.todos.length ? html`<footer class="list-footer"><span>已完成 ${done} 件</span></footer>` : ""}
           </section>`;
   }
+  renderOllamaOptions() {
+    // 已安裝模型排在前面，接著保留預設與先前選取的名稱。查詢失敗不等於尚未安裝。
+    const choices = new Map(this.installedModels);
+    const presets = [...this.modelMenu.models.ollama, this.ollamaModel, this.customModel.trim()];
+    for (const name of presets) {
+      if (name && name !== CUSTOM_MODEL && !choices.has(modelKey(name))) choices.set(modelKey(name), name);
+    }
+    return html`${Array.from(choices, ([key, name]) => {
+      const missing = this.installedModels !== null && !this.installedModels.has(key);
+      return html`<option value=${name} class=${missing ? "missing" : "available"}
+        .selected=${key === modelKey(this.ollamaModel)}>${name}${missing ? "（未安裝）" : ""}</option>`;
+    })}
+      <option value=${CUSTOM_MODEL} .selected=${this.ollamaModel === CUSTOM_MODEL}>自行輸入</option>`;
+  }
+  renderModelFields() {
+    if (!this.modelMenu) return "";
+    if (this.modelMenu.mock) return html`<p class="model-hint">模擬模式 · 不會呼叫模型</p>`;
+    const local = this.provider === "ollama";
+    const busy = this.agentBusy || this.loadingModels;
+    const custom = local && this.ollamaModel === CUSTOM_MODEL;
+    const hint = this.missingModel && this.installedModels.size
+      ? "選取的模型尚未安裝，請改選已安裝的模型或安裝後再查詢。"
+      : this.modelHint;
+    return html`<div class="model-fields">
+      <label>AI 供應商
+        <select id="provider" @change=${this.changeProvider} ?disabled=${busy}>
+          ${Object.entries(PROVIDERS).map(([id, name]) =>
+            html`<option value=${id} ?selected=${this.provider === id}>${name}</option>`)}
+        </select>
+      </label>
+      <label ?hidden=${!local}>模型
+        <select id="model-ollama" class=${this.missingModel ? "missing" : ""}
+          @change=${(event) => (this.ollamaModel = event.target.value)} ?disabled=${busy || !local}>
+          ${this.renderOllamaOptions()}
+        </select>
+      </label>
+      ${CLOUD_PROVIDERS.map((id) =>
+        html`<label ?hidden=${this.provider !== id}>模型
+          <select id=${`model-${id}`} required ?disabled=${busy || this.provider !== id}>
+            ${this.modelMenu.models[id].map((name) => html`<option value=${name}>${name}</option>`)}
+          </select>
+        </label>`)}
+      <label class="connection" ?hidden=${!custom}>模型 ID
+        <input id="custom-model" required autocomplete="off" spellcheck="false" maxlength="200"
+          placeholder="例如 qwen3.5:4b" .value=${this.customModel} ?disabled=${busy || !custom}
+          @input=${(event) => (this.customModel = event.target.value)} />
+      </label>
+      <div class="connection" ?hidden=${!local}>
+        <label for="ollama-url">Ollama URL</label>
+        <div class="mode-controls">
+          <input id="ollama-url" type="url" required autocomplete="off" spellcheck="false"
+            pattern="https?://[^@?#\\/\\s]+/?" title="請輸入 Ollama 位址，例如 http://localhost:11434，勿附加金鑰或路徑。"
+            .value=${this.ollamaUrl} ?disabled=${busy || !local}
+            @input=${(event) => {
+              this.ollamaUrl = event.target.value;
+              this.installedModels = null;
+              this.modelHint = "";
+            }} />
+          <button type="button" class="text-action" ?disabled=${busy} @click=${this.loadInstalledModels}>
+            ${this.loadingModels ? "查詢中…" : "查詢模型"}
+          </button>
+        </div>
+        ${hint ? html`<span class="model-hint" role="status">
+          ${hint}
+        </span>` : ""}
+      </div>
+      ${CLOUD_PROVIDERS.map((id) =>
+        html`<div class="connection" ?hidden=${this.provider !== id}>
+          <label for=${`key-${id}`}>${PROVIDERS[id]} API Key</label>
+          <input class="provider-key" type="password" id=${`key-${id}`} spellcheck="false"
+            required autocomplete="off" ?disabled=${busy || this.provider !== id}
+            aria-describedby=${`hint-${id}`} placeholder="輸入本次使用的 API Key" />
+          <span class="model-hint" id=${`hint-${id}`}>任務會送往 ${PROVIDERS[id]}，可能產生費用。金鑰僅用於本次請求。</span>
+        </div>`)}
+    </div>`;
+  }
   renderAssistantForm() {
     if (this.tab === "weather") {
       return html`<form class="mode-form" @submit=${this.submitWeather}>
@@ -571,7 +745,8 @@ class DayfoldApp extends LitElement {
 
     const length = this.prompt.trim().length;
     const tooLong = length > MAX_TASK_LENGTH;
-    return html`<form class="mode-form" @submit=${this.submitTask}>
+    return html`<form class="mode-form" autocomplete="off" @submit=${this.submitTask}>
+      ${this.renderModelFields()}
       <div class="mode-label">
         <label for="task-prompt">任務內容</label>
         <span id="task-length">${length} / ${MAX_TASK_LENGTH}</span>
@@ -582,7 +757,7 @@ class DayfoldApp extends LitElement {
           placeholder="例如準備週會簡報" .value=${this.prompt}
           @input=${(event) => (this.prompt = event.target.value)}
           @keydown=${this.onTaskKeydown} ?disabled=${this.agentBusy}></textarea>
-        <button class="primary-button" ?disabled=${this.agentBusy || !length || tooLong}>
+        <button class="primary-button" ?disabled=${!this.canSubmitTask}>
           ${this.agentBusy ? "整理中…" : "拆解任務"}
         </button>
       </div>

@@ -1,6 +1,6 @@
 # Spring Boot 4 Todo API 與串流助理
 
-在瀏覽器管理待辦事項、查天氣，或把任務拆成可加入清單的步驟。啟動時用 Spring profiles 決定由本機 Ollama 或模擬模板產生建議。兩種環境共用同一個操作畫面。
+在瀏覽器管理待辦事項、查天氣，或把任務拆成可加入清單的步驟。初次體驗可直接使用模擬回覆。要試真實模型時，每次任務可選 Ollama、Anthropic、OpenAI 或 Google GenAI 其中一家。
 
 ## 快速啟動
 
@@ -26,28 +26,43 @@ cd demo-springboot-26
 ./gradlew --no-daemon bootRun --args='--spring.profiles.active=dev,mock,local'
 ```
 
-#### 本機 Ollama `dev,local`
+#### 使用模型 `dev,local`
 
-預設使用 [Twinkle AI 的 Gemma 3 4B T1](https://ollama.com/TwinkleAI/gemma-3-4B-T1-it)（`TwinkleAI/gemma-3-4B-T1-it`）。這是針對台灣繁體中文微調的文字模型，下載約 **2.9 GB**。第一次使用或先前只下載過舊模型時，請在專案根目錄執行第一行，再執行第二行啟動。
+要試預設的 [Twinkle AI Gemma 3 4B T1](https://ollama.com/TwinkleAI/gemma-3-4B-T1-it)，第一次先執行下載腳本。這個模型針對台灣繁體中文微調，下載約 **2.9 GB**。若已有模型或只想試雲端供應商，可以略過這一步。
 
 ```sh
 ./scripts/pull-ollama-model.sh
+```
+
+腳本暫時啟動 Ollama，將模型放進 `ollama-models` 資料卷，只停止自己啟動的容器。接著在同一目錄啟動應用程式。
+
+```sh
 ./gradlew --no-daemon bootRun --args='--spring.profiles.active=dev,local'
 ```
 
-腳本只會停止自己啟動的 Ollama。`bootRun` 會啟動 PostgreSQL、Redis 和 Ollama，沿用已下載的模型。之後只需執行第二行。`bootRun` 不會下載模型，首次推論仍需載入記憶體。
+`dev,local` 會啟動 PostgreSQL、Redis 和 Ollama。`bootRun` 直接沿用資料卷，不會自動下載模型。第一次推論仍需載入模型。若主機已占用 11434 埠，請先看[啟動設定](#啟動設定)。
 
-### 新增一筆待辦
+### 從建議新增一筆待辦
 
-等日誌顯示 `Started DemoApplication`，再開啟 [http://localhost:8080/](http://localhost:8080/)。
+等日誌顯示 `Started DemoApplication`，開啟 [http://localhost:8080/](http://localhost:8080/)。任務內容已預填「安排台南旅行」。
 
-1. **任務內容** 已預填「安排台南旅行」。直接按 **拆解任務**，或先改成自己的任務。按 `Shift+Enter` 換行，按 `Enter` 送出。
-2. 檢視建議。用 `dev,mock,local` 啟動時，頁面會標示 **模擬結果 · 未呼叫模型**，並列出三個步驟。用 `dev,local` 啟動時，建議由 Ollama 產生。
-3. 按一張卡片的 **加入待辦**，確認該項目出現在清單。展開 **AG-UI 事件** 可查看事件序列。
+| 想試的功能 | 在「拆解任務」中操作 |
+| --- | --- |
+| 模擬回覆 | 以 `dev,mock,local` 啟動，直接按 **拆解任務**。畫面會標示「模擬結果 · 未呼叫模型」。 |
+| 本機 Ollama | 以 `dev,local` 啟動。保留預填的 `http://127.0.0.1:11434` 或改填 `http://localhost:11434`，按 **查詢模型**。選一個黑字模型，再按 **拆解任務**。 |
+| 雲端模型 | 以 `dev,local` 啟動。選 Anthropic、OpenAI 或 Google GenAI，選擇模型並輸入自己的 API Key，再按 **拆解任務**。任務會傳給選定的供應商，可能產生費用。 |
 
-兩種環境都能直接新增待辦，也能在 **天氣查詢** 選擇城市，送出後才會連線到 Open-Meteo。
+可以先改成自己的任務，按 `Shift+Enter` 換行，按 `Enter` 送出。收到建議後，按卡片的 **加入待辦** 才會寫入 PostgreSQL。展開 **AG-UI 事件** 可看執行順序。兩種環境都能直接新增待辦，也能在 **天氣查詢** 選擇城市，送出後才連線到 Open-Meteo。
 
 按 `Ctrl+C` 停止 `bootRun`，等這次啟動的服務停止後，再切換啟動方式。
+
+### 如何看 Ollama 模型清單
+
+**查詢模型** 只讀取該伺服器的 [`GET /api/tags`](https://docs.ollama.com/api/tags)。黑字代表已列在伺服器清單，灰字「未安裝」代表預設或原先選取的模型沒有出現在清單中。選最後一項 **自行輸入** 可以填完整模型 ID，例如 `qwen2.5:0.5b`。查詢與手動輸入都不會觸發下載。
+
+![按查詢模型後，已安裝的模型排在前面，未安裝模型以灰字標示，最後一項可自行輸入](docs/images/ollama-models.png)
+
+雲端三家各有獨立的金鑰輸入欄位，送出或切換供應商時清空。應用程式不儲存金鑰。瀏覽器與本機後端在請求期間都能接觸金鑰，請只在可信任的本機環境試用。供應商的模型權限與費用依帳號而異。詳見[每次任務選一家 AI 供應商](docs/assistant.md#每次任務選一家-ai-供應商)。
 
 ## 專案設計取捨
 
@@ -57,19 +72,20 @@ cd demo-springboot-26
 | --- | --- |
 | 依功能分 package，使用 Spring MVC、Spring Data JDBC 和 PostgreSQL | `TodoController` 處理 HTTP，`TodoService` 劃定更新和刪除的交易範圍，`TodoRepository` 執行 SQL。依寫入結果判斷 404，省去事前查詢。 |
 | 靜態 HTML 與 Lit 呈現助理介面 | AG-UI 事件承載執行流程，A2UI 描述獨立的介面 surface。Lit 將 A2UI 元件呈現在頁面，按下「加入待辦」才由瀏覽器呼叫 Todo API 寫入。 |
-| 啟動時以 `dev,local` 或 `dev,mock,local` 決定任務來源 | 前端只負責送出任務和顯示結果。`mock` 只替換建議來源，保留 PostgreSQL、Redis、天氣查詢和完整的串流流程。 |
+| Spring profiles 決定是否模擬 | `mock` 隱藏供應商選單並省去 Ollama。PostgreSQL、Redis、天氣查詢和串流流程照常運作。 |
+| 手動建立 Spring AI 模型 | [ChatModelFactory](src/main/java/com/example/demo/assistant/ChatModelFactory.java) 每次只建立所選的 `ChatModel`。四家共用 `ChatClient.create(model)`、提示與串流處理，啟動時不用提供雲端金鑰。 |
 
-`developmentOnly` 依賴提供 Compose 支援。Spring Boot 讀取 [compose.yaml](compose.yaml) 並依服務映射的連接埠建立連線。Gradle `test` 使用 `test,local` 和 Testcontainers。`bootBuildImage` 是選用的 OCI image 工作，詳見[Spring Boot Gradle Plugin 文件](https://docs.spring.io/spring-boot/gradle-plugin/packaging-oci-image.html)。外部 `config/*.yaml` 不會包入應用程式，部署環境需自行設定資料服務連線和 schema 初始化。本專案未定義部署流程。
+`developmentOnly` 依賴提供 Compose 支援。Spring Boot 讀取 [compose.yaml](compose.yaml) 並依動態映射的連接埠建立 PostgreSQL 和 Redis 連線。Ollama 透過設定的本機埠連線。Gradle `test` 使用 `test,local` 和 Testcontainers。`bootBuildImage` 是選用的 OCI image 工作，詳見[Spring Boot Gradle Plugin 文件](https://docs.spring.io/spring-boot/gradle-plugin/packaging-oci-image.html)。外部 `config/*.yaml` 不會包入應用程式，部署環境需自行設定資料服務連線和 schema 初始化。本專案未定義部署流程。
 
 Javadoc 的 `PACKAGE` 可見度設定、JDK 25 UTF-8 預設和 `spring.properties` 逐次 flush 對 `RUN_STARTED` 時序的實測，見[研究筆記](docs/crud-research.md#javadoc-與-sse-flush-實測)。
 
-[專案模板](https://start.spring.io/#!type=gradle-project&language=java&platformVersion=4.2.1&packaging=jar&configurationFileFormat=yaml&jvmVersion=25&groupId=com.example&artifactId=demo&packageName=com.example.demo&dependencies=docker-compose,web,data-jdbc,postgresql,testcontainers,stream-source,data-redis,actuator,springdoc-openapi,validation,spring-ai-ollama)
+[Spring Initializr 基礎模板，Spring AI 手動模組另見 build.gradle](https://start.spring.io/#!type=gradle-project&language=java&platformVersion=4.2.1&packaging=jar&configurationFileFormat=yaml&jvmVersion=25&groupId=com.example&artifactId=demo&packageName=com.example.demo&dependencies=docker-compose,web,data-jdbc,postgresql,testcontainers,stream-source,data-redis,actuator,springdoc-openapi,validation)
 
-![首頁左側是待辦清單，右側已預填「安排台南旅行」，可直接按「拆解任務」](docs/images/todo-assistant.png)
+![首頁左側是待辦清單，右側可選 AI 供應商、模型與查詢 Ollama，任務預填「安排台南旅行」](docs/images/todo-assistant.png)
 
 ### 從原始碼直接開發
 
-- 執行 `./gradlew --no-daemon javadoc` 產生 JavaDoc，再開啟 `build/docs/javadoc/index.html`。Gradle 設為 `PACKAGE` 以納入 package-private 的 `TodoRepository`。JDK 25 的 Javadoc A/B 與說明見[研究筆記](docs/crud-research.md#javadoc-與-sse-flush-實測)。
+- 執行 `./gradlew --no-daemon javadoc` 產生 Javadoc，再開啟 `build/docs/javadoc/index.html`。Gradle 設為 `PACKAGE` 以納入 package-private 的 `TodoRepository`。JDK 25 的 Javadoc A/B 與說明見[研究筆記](docs/crud-research.md#javadoc-與-sse-flush-實測)。
 - Todo 寫入路徑可從 [TodoController](src/main/java/com/example/demo/todo/TodoController.java) → [TodoService](src/main/java/com/example/demo/todo/TodoService.java) → [TodoRepository](src/main/java/com/example/demo/todo/TodoRepository.java) 閱讀。助理串流可從 [AssistantController](src/main/java/com/example/demo/assistant/AssistantController.java) 追到 [static/app.js](src/main/resources/static/app.js)。
 - 展開首頁的 **AG-UI 事件** 可看英文事件名稱與繁體中文說明。專案 INFO 日誌記錄成功寫入與助理執行開始、結束，開發 profile 的 DEBUG 日誌記錄查詢結果與 A2UI 呈現資料筆數，WARN 日誌記錄失敗與中斷。專案不輸出 ERROR 日誌，也不記錄原始 prompt 或生成文字，第三方套件日誌依各自語言輸出。
 
@@ -83,7 +99,6 @@ Todo、模擬回覆和天氣查詢都不需要模型。日常開發、`bootRun` 
 | --- | --- |
 | `src/main/resources/application.yaml` | 共用設定、Ollama 預設模型、2 分鐘 MVC async timeout |
 | `config/application-dev.yaml` | 匯入可選 secrets、SQL 初始化、專案 DEBUG 日誌。未啟用 `mock` 時開啟 Compose 的 `ollama` profile 並設定 CPU 推論執行緒數 |
-| `config/application-mock.yaml` | 停用 Spring AI 的聊天、嵌入、決策模型與 ChatClient 自動設定 |
 | `config/application-test.yaml` | 測試 profile 關閉 Docker Compose，並開啟 SQL 初始化 |
 | `src/main/resources/spring.properties` | Spring Framework Servlet 回應逐次 flush 開關 |
 
@@ -94,6 +109,9 @@ cp -n config/application-secrets.properties.example config/application-secrets.p
 ```
 
 [下載腳本](scripts/pull-ollama-model.sh) 與 [Spring Boot 設定](src/main/resources/application.yaml) 都預設使用 `TwinkleAI/gemma-3-4B-T1-it`。模型比較、實測速度和調校方式見[研究筆記](docs/crud-research.md#ollama-模型與實際檢查)。
+
+- 若主機的 11434 埠已被使用，在同一個終端機先 `export OLLAMA_PORT=11435`，再執行下載腳本與 `bootRun`。Compose 和首頁預填位址會一起改用 11435。結束後可用 `unset OLLAMA_PORT` 復原。
+- 連到另一台可信任的 Ollama 時，在 `config/application-secrets.properties` 設定 `demo.ollama.allowed-urls=http://192.168.1.20:11434`，重新啟動後再把完整位址輸入頁面。請改用自己的端點，多個位址用逗號分隔。查詢和推論都會核對位址。
 
 - 助理可輸入多行任務，去除前後空白後最多 2,000 個 UTF-16 單元。超過時會保留文字並提示修改。每筆 Todo 標題仍以 200 個單元為限。
 - `num-ctx: 8192` 是提示和回覆共用的上下文，`num-predict: 1024` 是單次生成上限。兩者都以 token 計算，實際回覆可提早結束。
@@ -110,7 +128,7 @@ export SPRING_AI_OLLAMA_CHAT_THINK=false
 
 用 `Ctrl+C` 停止後，執行 `unset SPRING_AI_OLLAMA_CHAT_MODEL SPRING_AI_OLLAMA_CHAT_THINK` 即可移除覆寫。模型保存在 Compose 的 `ollama-models` 具名資料卷，腳本會略過已存在的模型。`docker compose down -v` 會刪除資料卷。
 
-測試不載入 `dev` secrets。Testcontainers 啟動真實 PostgreSQL 和 Redis。測試透過 Spring 的 `@MockitoBean` 替換 `ChatModel`，不下載 Ollama image 或呼叫推論。專案未設定正式環境憑證。
+測試不載入 `dev` secrets。Testcontainers 啟動真實 PostgreSQL 和 Redis。測試透過 Spring 的 `@MockitoBean` 替換 `ChatModelFactory`，不下載 Ollama image 或呼叫推論。專案未設定正式環境憑證。
 
 模型第一次載入或讀取長文可能較慢。首段文字最多等 90 秒，之後片段間最多等 30 秒，整體 MVC 請求上限為 2 分鐘。回覆可能少於三項，請先確認內容再加入待辦。
 
@@ -197,13 +215,27 @@ Swagger UI 在 [http://localhost:8080/swagger-ui.html](http://localhost:8080/swa
 
 ## 一次助理 delta 如何成為可點擊卡片
 
-Spring Boot 提供靜態 HTML 與前端套件。使用者按下 **拆解任務** 後，[Lit 頁面](src/main/resources/static/app.js) 透過 AG-UI `HttpAgent` 向 `/api/agent` 發出單輪 POST，並接收 SSE。兩種環境送出的任務欄位相同。伺服器以 `RUN_FINISHED.result.mode` 告知這次的建議來源。
+Spring Boot 提供靜態 HTML 與前端套件。使用者按下 **拆解任務** 後，[Lit 頁面](src/main/resources/static/app.js) 透過 AG-UI `HttpAgent` 向 `/api/agent` 發出單輪 POST，並接收 SSE。使用模型時，`forwardedProps` 指定供應商、模型及 Ollama 位址。模擬任務省略模型設定。伺服器以 `RUN_FINISHED.result.mode` 告知這次的建議來源。
 
-以 `dev,mock,local` 啟動，展開 **AG-UI 事件**，對照終端機的 `助理執行完成 RUN_FINISHED，來源=mock，使用虛擬執行緒=true`。三次 `TEXT_MESSAGE_CONTENT` 各帶來一段文字，直到 `ACTIVITY_SNAPSHOT` 才出現可點選的卡片。按 **加入待辦** 後，才會看到 `已新增待辦事項` 的日誌。
+用 `dev,mock,local` 依序操作。
+
+1. 首頁已預填「安排台南旅行」，直接按 **拆解任務**。頁面回報「模擬結果 · 未呼叫模型」，不需 Ollama 或雲端金鑰。
+2. 展開 **AG-UI 事件**。這個面板只列事件名稱和繁中說明，不顯示每個事件的 JSON。任務通常依序顯示 `RUN_STARTED`、`TEXT_MESSAGE_START`、三個 `TEXT_MESSAGE_CONTENT`、`TEXT_MESSAGE_END`、`ACTIVITY_SNAPSHOT`、`RUN_FINISHED`。文字片段先出現，卡片等 `ACTIVITY_SNAPSHOT` 到達才建立。
+3. 點第一張卡片的 **加入待辦**。點擊前，建議只在畫面上，尚未寫進 PostgreSQL。點擊後會呼叫 `POST /api/todos`，待辦清單新增 `確認「安排台南旅行」的目標與期限`。終端機也會記錄新增成功。
+
+若要查看瀏覽器收到的內容，送出前先開啟開發者工具的 Network，選取 `POST /api/agent`，在 Response 或 EventStream 找到 `ACTIVITY_SNAPSHOT`，再展開 `content.a2ui_operations`。面板本身只列事件名稱和說明。
+
+下方 curl 是另一個 `POST /api/agent` 請求，會再跑一次任務。追蹤來源和重新評估條件見[上游議題追蹤表](docs/assistant.md#上游議題追蹤與重新評估)。
+
+```sh
+curl -N http://localhost:8080/api/agent \
+  -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
+  -d '{"threadId":"demo","runId":"demo-run","protocolVersion":"1.0","messages":[{"id":"m1","role":"user","content":"安排台南旅行"}]}'
+```
 
 ![AG-UI 事件面板依序顯示執行開始、三段文字、A2UI 卡片更新與執行完成](docs/images/ag-ui-events.png)
 
-[AssistantController](src/main/java/com/example/demo/assistant/AssistantController.java) 先送 `RUN_STARTED`。模擬模板與 Spring AI 模型都提供 `Flux<String>`，先透過 Reactor `JdkFlowAdapter` 轉成 JDK `Flow.Publisher`，再交給 Stream-Source `FlowSourceAdapter` 逐筆讀取。Controller 接著送出 `ACTIVITY_SNAPSHOT`，其中的 A2UI v1.0 `createSurface` 和 `updateComponents` 操作描述畫面。前端 `MessageProcessor` 套用 snapshot，Lit renderer 依元件描述顯示卡片。`ACTIVITY_SNAPSHOT` 是本例承載 A2UI 操作的應用層約定。
+[AssistantController](src/main/java/com/example/demo/assistant/AssistantController.java) 先送 `RUN_STARTED`。模擬模板與 Spring AI 模型都提供 `Flux<String>`，先透過 Reactor `JdkFlowAdapter` 轉成 JDK `Flow.Publisher`，再交給 Stream-Source `FlowSourceAdapter` 逐筆讀取。Controller 接著送出標準 AG-UI `ACTIVITY_SNAPSHOT` 事件，並以本專案約定的 `activityType` 值 `a2ui-surface` 和 `content.a2ui_operations` 欄位承載 A2UI v1.0 `createSurface`、`updateComponents` 操作。前端 `MessageProcessor` 套用 snapshot，Lit renderer 依元件描述顯示卡片。
 
 ```mermaid
 flowchart TB
@@ -212,14 +244,20 @@ flowchart TB
     DB[TodoService、JDBC、PostgreSQL]
     AC[AssistantController]
     Mock[模擬模板]
-    Model[Spring AI ChatModel]
+    Factory[ChatModelFactory]
+    Model[ChatClient 與選定的 ChatModel]
+    Ollama[Ollama 模型清單]
     SS[Stream-Source]
     Weather[WeatherService、Open-Meteo]
     B -->|GET、POST、PUT、DELETE /api/todos| TC
     TC --> DB
     B -->|POST /api/agent| AC
     AC -->|dev,mock,local| Mock
-    AC -->|dev,local| Model
+    B -->|按查詢模型| AC
+    AC -->|查詢已安裝模型| Factory
+    Factory -->|GET /api/tags| Ollama
+    AC -->|dev,local 拆解任務| Factory
+    Factory -->|每次選一家| Model
     Mock -->|模擬文字 delta| SS
     Model -->|模型文字 delta| SS
     SS -->|逐筆文字 delta| AC
@@ -240,11 +278,11 @@ curl -N http://localhost:8080/api/agent \
   -d '{"threadId":"demo-thread","runId":"demo-run","protocolVersion":"1.0","messages":[{"id":"demo-message","role":"user","content":"安排台南旅行"}]}'
 ```
 
-以 `dev,local` 啟動時，若模型不存在，頁面會提示檢查 Ollama 與模型。天氣查詢由使用者送出，外部服務無法連線時會送 `RUN_ERROR`。Spring Boot 已啟用虛擬執行緒，成功事件的 `RUN_FINISHED.result.virtualThread` 可觀察執行旗標。本專案保留 `spring.http.response.flush.enabled=true`，以便 `StreamingResponseBody` 的 flush 及時送出 `RUN_STARTED`。這是 Spring Framework classpath 屬性，由 [spring.properties](src/main/resources/spring.properties) 載入。A/B 證據與適用範圍見[研究筆記](docs/crud-research.md#javadoc-與-sse-flush-實測)。
+使用 Ollama 時，若模型不存在，頁面會提示檢查服務與模型。天氣查詢由使用者送出，外部服務無法連線時會送 `RUN_ERROR`。Spring Boot 已啟用虛擬執行緒，成功事件的 `RUN_FINISHED.result.virtualThread` 可觀察執行旗標。本專案保留 `spring.http.response.flush.enabled=true`，以便 `StreamingResponseBody` 的 flush 及時送出 `RUN_STARTED`。這是 Spring Framework classpath 屬性，由 [spring.properties](src/main/resources/spring.properties) 載入。A/B 證據與適用範圍見[研究筆記](docs/crud-research.md#javadoc-與-sse-flush-實測)。
 
 ## 驗收
 
-三個整合測試類別使用相同的 Spring 測試設定，共用一個應用程式上下文及一組 PostgreSQL 與 Redis 容器。測試用 `@MockitoBean` 取代 `ChatModel` 與 `WeatherService`，無須下載 Ollama 或連線到氣象服務。詳見[研究筆記](docs/crud-research.md#測試中保留真資料服務並替換模型)。
+三個整合測試類別使用相同的 Spring 測試設定，共用一個應用程式上下文及一組 PostgreSQL 與 Redis 容器。測試用 `@MockitoBean` 取代 `ChatModelFactory` 與 `WeatherService`，無須下載 Ollama 或連線到氣象服務。詳見[研究筆記](docs/crud-research.md#測試中保留真資料服務並替換模型)。
 
 ```sh
 java -version
@@ -257,14 +295,14 @@ grep 'contextLoads' build/test-results/test/TEST-*.xml
 
 接受條件是 Gradle 顯示 `BUILD SUCCESSFUL`、`contextLoads()` 有執行，且測試報告 skipped、failures、errors 都是 0。瀏覽器報告位於 `build/reports/tests/test/index.html`。Docker 暫不可用時，可先用 `./gradlew --no-daemon testClasses` 確認編譯，但不能當成完整驗收。以當次 XML 和 HTML 報告核對測試數量。
 
-`TodoApiTests` 驗證真實 HTTP CRUD、PostgreSQL 持久化、輸入驗證和 OpenAPI。`DemoApplicationTests` 驗證 Spring context 並對真實 Redis 執行 PING/PONG。`AssistantTests` 驗證 AG-UI 事件、A2UI payload、錯誤與分段串流，透過 mock 的 `ChatModel.stream(Prompt)` 驗證 HTTP 送出的事件、長文限制和逾時提示。`MockAssistantTests` 直接驗證模擬建議、標題長度和天氣查詢，無須啟動另一個 Spring 上下文。天氣服務使用模擬回應，不外連 Open-Meteo。測試實際數量以本次 XML 報告為準。
+`TodoApiTests` 驗證真實 HTTP CRUD、PostgreSQL 持久化、輸入驗證和 OpenAPI。`DemoApplicationTests` 驗證 Spring context 並對真實 Redis 執行 PING/PONG。`AssistantTests` 驗證 AG-UI 事件、A2UI payload、錯誤與分段串流，透過 mock 的 `ChatModel.stream(Prompt)` 驗證 HTTP 送出的事件、長文限制和逾時提示。`ChatModelFactoryTests` 以 JDK 的 HTTP 伺服器確認只送出 `GET /api/tags`。`MockAssistantTests` 直接驗證模擬建議、標題長度和天氣查詢，無須啟動另一個 Spring 上下文。天氣服務使用模擬回應，不外連 Open-Meteo。測試實際數量以本次 XML 報告為準。兩份報告的核對方式與最近一次數量見[驗收紀錄](docs/crud-research.md#2026-12-25-驗收)。
 
 ## 專案導覽
 
 | 路徑 | 內容 |
 | --- | --- |
 | `src/main/java/com/example/demo/todo/` | REST controller、輸入 record、service、JDBC repository |
-| `src/main/java/com/example/demo/assistant/` | AG-UI SSE endpoint 與 Open-Meteo client |
+| `src/main/java/com/example/demo/assistant/` | 模型清單、Spring AI 模型建立、AG-UI SSE 端點與 Open-Meteo 用戶端 |
 | [`src/main/resources/static/`](src/main/resources/static/) | 修改頁面時直接編輯 `index.html`、`styles.css` 或 `app.js`。第三方套件已打包成 `vendor.js` |
 | [`frontend/`](frontend/README.md) | 僅供維護第三方套件，更新套件或重建 `vendor.js` 時才使用 |
 | `src/test/java/com/example/demo/` | PostgreSQL、Redis Testcontainers context、Todo、助理與天氣測試 |

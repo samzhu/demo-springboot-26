@@ -7,6 +7,8 @@ spring:
       enabled: true
   ai:
     ollama:
+      # 與 Compose 綁定的主機連接埠一致。其他可信任的位址可用 demo.ollama.allowed-urls 設定。
+      base-url: http://127.0.0.1:${OLLAMA_PORT:11434}
       chat:
         # 與 scripts/pull-ollama-model.sh 的預設模型保持一致
         model: TwinkleAI/gemma-3-4B-T1-it
@@ -20,3 +22,8 @@ spring:
       request-timeout: 2m
     problemdetails:
       enabled: true
+logging:
+  level:
+    # 這兩個類別會把供應商的原始例外寫入日誌，可能含有金鑰。由助理統一記錄來源與例外類型。
+    org.springframework.ai.chat.model.MessageAggregator: "OFF"
+    org.springframework.ai.anthropic.AnthropicChatModel: "OFF"

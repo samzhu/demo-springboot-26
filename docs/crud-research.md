@@ -69,21 +69,23 @@ Jackson 3.2 才調整了缺少 primitive 建構參數的處理方式，見[發�
 
 2026-12-23 用 Gradle 9.9.4 的 `runtimeClasspath` 和 `dependencyInsight` 核對版本。專案解析的 [Spring Boot 4.2.1](https://github.com/spring-projects/spring-boot/releases/tag/v4.2.1) 與 [Spring AI 2.1.1](https://github.com/spring-projects/spring-ai/releases/tag/v2.1.1) 和查核當日的穩定版一致。本機使用 Docker Compose 5.5.0，官方當日已發布 [5.8.1](https://github.com/docker/compose/releases/tag/v5.8.1)。以下結果以本機版本為準。
 
-`application.yaml` 沒有設定 `spring.profiles.default`。從專案根目錄用 [Gradle `bootRun --args`](https://docs.spring.io/spring-boot/gradle-plugin/running.html) 明確傳入 [Spring profiles](https://docs.spring.io/spring-boot/reference/features/profiles.html)。Gradle 的 `developmentOnly` 依賴提供 Spring Boot 與 Spring AI 的 Compose 整合。應用程式在主機 JVM 執行，透過映射的連接埠連線。
+`application.yaml` 沒有設定 `spring.profiles.default`。從專案根目錄用 [Gradle `bootRun --args`](https://docs.spring.io/spring-boot/gradle-plugin/running.html) 明確傳入 [Spring profiles](https://docs.spring.io/spring-boot/reference/features/profiles.html)。Gradle 的 `developmentOnly` 依賴提供 Spring Boot 的 Compose 整合。應用程式在主機 JVM 執行，PostgreSQL、Redis 由 Boot 偵測映射的連接埠。
 
 | Spring profiles | Compose 啟動的服務 | 任務建議來源 |
 | --- | --- | --- |
-| `dev,local` | PostgreSQL、Redis、Ollama | Spring AI 呼叫本機 Ollama |
+| `dev,local` | PostgreSQL、Redis、Ollama | 每次由使用者選擇 Ollama、Anthropic、OpenAI 或 Google GenAI 其中一家 |
 | `dev,mock,local` | PostgreSQL、Redis | 依任務輸入套用模擬模板 |
-| `test,local` | [測試設定](../config/application-test.yaml) 關閉 Compose，改由 Testcontainers 啟動 PostgreSQL、Redis | 測試透過 `@MockitoBean` 取代 `ChatModel` |
+| `test,local` | [測試設定](../config/application-test.yaml) 關閉 Compose，改由 Testcontainers 啟動 PostgreSQL、Redis | 測試透過 `@MockitoBean` 取代 `ChatModelFactory` |
 
 Spring 與 Docker Compose 各自管理 profile。[compose.yaml](../compose.yaml) 只對 Ollama 設定 `profiles: [ollama]`。依 [Docker Compose profiles 規則](https://docs.docker.com/compose/how-tos/profiles/)，未指定 profile 的 PostgreSQL 和 Redis 預設啟用。[開發設定](../config/application-dev.yaml) 的第一段 YAML 用 [`spring.config.activate.on-profile`](https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.files.activation-properties) 配合 `"!mock"`，只在未啟用 `mock` 時設定 [`spring.docker.compose.profiles.active`](https://docs.spring.io/spring-boot/reference/features/dev-services.html) 為 `ollama`。`local` 保留給本機覆寫，專案沒有專屬的 `application-local.yaml`。
 
 第二段 YAML 才匯入選用的 `config/application-secrets.properties`。[Spring Boot 的設定載入順序](https://docs.spring.io/spring-boot/reference/features/external-config.html)會讓後面的文件覆寫前面的同名設定。2026-12-23 使用 Spring Boot 4.2.1 的 [`ConfigDataEnvironmentPostProcessor.applyTo`](https://docs.spring.io/spring-boot/api/java/org/springframework/boot/context/config/ConfigDataEnvironmentPostProcessor.html) 與 Spring AI 2.1.1 實測，若把匯入放在第一段，本機設定的 `num-thread=4` 會被後面的 6 蓋掉。調整順序後，`dev,local` 預設為 6，加入本機覆寫檔後為 4，再設定 `SPRING_AI_OLLAMA_CHAT_NUMTHREAD=3` 則為 3。`test,local` 不會匯入開發用的覆寫檔。
 
-[模擬設定](../config/application-mock.yaml) 將 Spring AI 的 [`spring.ai.model.chat`](https://docs.spring.io/spring-ai/reference/integrations/models/ollama/chat.html)、[`spring.ai.model.embedding`](https://docs.spring.io/spring-ai/reference/integrations/models/ollama/embeddings.html) 和 [`spring.ai.model.decision`](https://docs.spring.io/spring-ai/reference/integrations/models/ollama/decision.html) 設為 `none`，並以 [`spring.ai.chat.client.enabled=false`](https://github.com/spring-projects/spring-ai/blob/v2.1.1/auto-configurations/models/chat/client/spring-ai-autoconfigure-model-chat-client/src/main/java/org/springframework/ai/model/chat/client/autoconfigure/ChatClientAutoConfiguration.java#L63-L68) 停用預設的 `ChatClient.Builder`。啟動條件報告顯示底層 `OllamaApi` 仍可建立，三種模型和 ChatClient 自動設定均未啟用。程式只在使用真實模型拆解任務時取得用戶端。[助理操作範例](assistant.md#在本機模擬任務拆解)說明如何檢查回應。
+2026-12-25 查核 [Spring AI 2.1.1 模型文件](https://docs.spring.io/spring-ai/reference/integrations/models/index.html)、[升級說明](https://docs.spring.io/spring-ai/reference/upgrading/index.html) 和實際解析結果。手動建立模型後，專案已移除 Spring AI 的模型 starter 和 Compose 整合，沒有需要停用的模型自動設定，因此刪除原本的 `application-mock.yaml`。Spring Boot 本身的 Compose 支援仍負責容器生命週期。
 
-[AssistantController](../src/main/java/com/example/demo/assistant/AssistantController.java) 建立時用 Spring Framework 7.1.1 的 [`Environment.matchesProfiles("mock")`](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/core/env/Environment.html#matchesProfiles(java.lang.String...)) 決定任務來源。這是專案的設計選擇，讓頁面不必知道容器和模型配置。依 [AG-UI 1.0 Run Input](https://docs.ag-ui.com/spec/1.0/basic/run-input)，`forwardedProps` 的意義由應用程式定義。本例只允許指定拆解任務或查詢天氣，回覆時才用 `RUN_FINISHED.result.mode` 標記來源。
+[Compose](../compose.yaml) 只將 Ollama 發布到主機的 `127.0.0.1`。`OLLAMA_PORT` 同時控制主機連接埠和 [application.yaml](../src/main/resources/application.yaml) 的預設 URL，預設為 11434。由 [OllamaSettings](../src/main/java/com/example/demo/assistant/OllamaSettings.java) 用 [`@ConfigurationProperties`](https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties) 讀取 `spring.ai.ollama`。只需示範雲端時，`dev,local` 仍啟動 Ollama 容器，卻不需要任何本機模型。
+
+[AssistantController](../src/main/java/com/example/demo/assistant/AssistantController.java) 用 [`Environment.matchesProfiles("mock")`](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/core/env/Environment.html#matchesProfiles(java.lang.String...)) 判斷是否模擬。[AG-UI 1.0 Run Input](https://docs.ag-ui.com/spec/1.0/basic/run-input) 允許由應用程式定義 `forwardedProps`。本例以 `mode` 選擇操作，使用模型時另傳 `provider`、`model` 和適用的 `ollamaUrl`。詳細契約與金鑰處理見[助理整合說明](assistant.md#每次任務選一家-ai-供應商)。
 
 切換啟動設定前用 `Ctrl+C` 停止原本的 `bootRun`。Spring Boot 預設依 `start-and-stop` 管理自己啟動的服務。若啟動前服務已在執行，Boot 會沿用它們，結束時也會保留。已手動啟動的 Ollama 不會因為指定 `mock` 自動停止。詳見 [Spring Boot Docker Compose](https://docs.spring.io/spring-boot/how-to/docker-compose.html) 和[開發期服務](https://docs.spring.io/spring-boot/reference/features/dev-services.html)。
 
@@ -135,7 +137,7 @@ Spring 與 Docker Compose 各自管理 profile。[compose.yaml](../compose.yaml)
 
 ### 手動重現與檢查
 
-下載腳本會在 Ollama 尚未執行時用同一 Compose 專案啟動它，等服務就緒後檢查模型。只有模型不存在時才執行 `ollama pull`。腳本停止自己啟動的 Ollama，不停止原本已執行的 Ollama。`compose.yaml` 把 `/root/.ollama` 掛到 `ollama-models` 具名資料卷，因此一般重啟會沿用模型。`docker compose down -v` 會刪除資料卷。[Ollama 官方 Docker 範例](https://docs.ollama.com/docker)也使用具名資料卷保存模型。模型只在使用者執行下載腳本時拉取，`bootRun` 不會自行下載。模型下載不會預熱推論記憶體，首次推論仍需載入模型。自訂模型可由腳本參數或 `SPRING_AI_OLLAMA_CHAT_MODEL` 指定，`bootRun` 需使用同名設定。
+下載腳本會在 Ollama 尚未執行時用同一 Compose 專案啟動它，等服務就緒後檢查模型。只有模型不存在時才執行 `ollama pull`。腳本停止自己啟動的 Ollama，不停止原本已執行的 Ollama。`compose.yaml` 把 `/root/.ollama` 掛到 `ollama-models` 具名資料卷，因此一般重啟會沿用模型。`docker compose down -v` 會刪除資料卷。[Ollama 官方 Docker 範例](https://docs.ollama.com/docker)也使用具名資料卷保存模型。模型只在使用者執行下載腳本時拉取，`bootRun` 不會自行下載。模型下載不會預熱推論記憶體，首次推論仍需載入模型。自訂模型可由腳本參數或 `SPRING_AI_OLLAMA_CHAT_MODEL` 指定。要一併改變首頁預選值，讓 `bootRun` 使用同一環境變數，也可以在啟動後查詢並選取模型。
 
 可在專案根目錄對照 Compose 宣告和實際狀態。前兩行檢查 Compose 設定。依 [README](../README.md#快速啟動) 執行 `dev,local` 後，在另一個終端機確認實際執行的容器、模型、串流回覆及處理器。
 
@@ -174,12 +176,14 @@ docker compose exec -T ollama ollama ps
 
 - 首次執行模型腳本下載 `qwen2.5:0.5b`，腳本停止自己啟動的 Ollama。再執行時辨識既有模型並略過下載，既有 Ollama 保持執行。
 - 兩組 profiles 都用上面的請求。以 `dev,local` 啟動後，Ollama 的 `POST /api/chat` 回傳 200，收到三張卡片和 `result.mode=ollama`。正常停止後以 `dev,mock,local` 重啟，只有 PostgreSQL 和 Redis 在執行，收到三張模擬卡片和 `result.mode=mock`。兩次回應的 `virtualThread` 都是 `true`，產生建議後資料庫仍是空的。
-- 兩種環境載入首頁都直接顯示輸入框。手動傳入 `forwardedProps.mode` 為 `ollama`、`mock` 或 `sample` 均回傳 HTTP 400 和 `application/problem+json`。OpenAPI 只列出 `task` 和 `weather`，舊的選項查詢已移除。
+- 兩種環境載入首頁都直接顯示輸入框。手動傳入 `forwardedProps.mode` 為 `ollama`、`mock` 或 `sample` 均回傳 HTTP 400 和 `application/problem+json`。OpenAPI 只列出 `task` 和 `weather`，當時已移除舊的選項查詢，後續加入的供應商選單見[助理文件](assistant.md#每次任務選一家-ai-供應商)。
 - Chrome 以 `dev,mock,local` 驗證「安排台南旅行」，頁面顯示模擬標示與八個 AG-UI 事件。點選第一張卡片才新增一筆 Todo，重新載入和 `psql` 都能查到。天氣分頁取得 Open-Meteo 的臺北資料。
 - 先前另用全新的 Compose 專案驗證模擬模式，將 `SPRING_AI_OLLAMA_BASE_URL` 指到本機測試監聽埠。啟動、健康檢查、任務、天氣及嘗試指定未啟用的 `ollama` 期間，該埠收到 0 次連線。
 - 兩種開發模式都曾遇到 Open-Meteo 連線逾時，回傳 `RUN_ERROR`。保留原有連線時限重試後，兩者均取得臺北天氣並回傳 `RUN_FINISHED`。外部服務的可用性不在自動化測試保證範圍內。
 
 ### Javadoc 與 SSE flush 實測
+
+2026-12-25 加入手動模型選擇後，`./gradlew --no-daemon clean test javadoc` 雖然成功，Javadoc 仍列出 17 個缺漏。補上 `OllamaSettings.Chat` 的 6 個參數與 1 個方法說明、`AssistantController` 的 7 項欄位和方法說明，以及 `ChatModelFactory` 的 3 項說明後，以 `./gradlew --no-daemon javadoc --rerun-tasks` 強制重建。JDK 25.0.1 回報 0 個 Javadoc 警告。核對 `build/docs/javadoc/com/example/demo/assistant/` 中的 HTML 可讀到繁體中文。保留 `PACKAGE` 層級與檢查，不加編碼或隱藏警告的選項。
 
 `spring.http.response.flush.enabled=true` 是 Spring Framework 全域屬性，從 classpath `spring.properties` 載入，和 Boot YAML profile 分開管理。`AssistantController` 的 `StreamingResponseBody` 每筆 SSE frame 後呼叫 `OutputStream.flush()`。Spring Framework 7.1.1 的 handler 在 `writeTo()` 返回後才 flush response，期間的 body stream flush 預設無效。天氣測試要等 future 完成才返回，因此需讓 `RUN_STARTED` 在 callback 結束前送達。設定啟用後，body stream flush 才能及時傳到底層 response。參考 [`ServletServerHttpResponse`](https://docs.spring.io/spring-framework/docs/7.1.1/javadoc-api/org/springframework/http/server/ServletServerHttpResponse.html)、[StreamingResponseBody handler 原始碼](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/method/annotation/StreamingResponseBodyReturnValueHandler.java)和 [`spring.properties` 附錄](https://docs.spring.io/spring-framework/reference/appendix.html#spring-properties)。
 
@@ -196,7 +200,21 @@ JDK 25 下移除 Javadoc `options.encoding` 後，繁體中文仍正常顯示，
 
 ## 測試中保留真資料服務並替換模型
 
-`DemoApplicationTests`、`AssistantTests` 和 `TodoApiTests` 各自直接宣告相同四項設定 `@SpringBootTest(webEnvironment = RANDOM_PORT)`、`@AutoConfigureRestTestClient`、`@Import(TestcontainersConfiguration.class)` 和 `@MockitoBean(types = {ChatModel.class, WeatherService.class}, enforceOverride = true)`。`@MockitoBean` 是 class-level context 設定的一部分，直接重複宣告可維持相同 cache key。三類都載入相同 context 時無須為重用註解建立自訂測試註解或基底類別。`AssistantTests` 以 `@Autowired` 注入 mock，只在各案例設定 stub，`@MockitoBean` 預設在每個測試後重置。
+### 2026-12-25 驗收
+
+於專案根目錄按 [AGENTS.md](../AGENTS.md#verification) 執行 `java -version`、`javac -version`、`docker info` 和 `./gradlew --no-daemon clean test`。JDK 與 javac 皆為 25.0.1，Gradle Wrapper 9.9.4，Docker Server 29.8.2。這台主機使用 OrbStack，依[本機 Docker 設定](assistant.md#怎麼驗證單次選擇)指定 socket。另將原始碼與 Wrapper 複製到乾淨目錄，排除 `build/`、`.gradle/` 和個人覆寫檔，開啟 Spring 快取統計重跑。沿用主機的 Gradle 依賴快取和 Docker 映像。
+
+| 驗證 | 結果 |
+| --- | --- |
+| 專案根目錄 | `BUILD SUCCESSFUL`，39 秒 |
+| 乾淨副本 | `BUILD SUCCESSFUL`，41 秒，`size = 1`、`missCount = 1` |
+| Chrome 開啟 HTML 與核對 XML | 兩次各 45 項通過，`contextLoads()` 各執行一次。跳過、錯誤、失敗均為 0。 |
+| 類別與數量 | `AssistantTests` 25、`DemoApplicationTests` 2、`TodoApiTests` 12、`ChatModelFactoryTests` 1、`MockAssistantTests` 4、`WeatherServiceTests` 1 |
+| 服務 | 每次各一個 PostgreSQL、Redis 容器，沒有 Ollama 或雲端推論。真實 Ollama、瀏覽器與雲端 SDK 的本機模擬結果見[助理驗證](assistant.md#2026-12-25-整合驗證)。 |
+
+### 共用測試上下文的方法
+
+`DemoApplicationTests`、`AssistantTests` 和 `TodoApiTests` 各自直接宣告相同四項設定 `@SpringBootTest(webEnvironment = RANDOM_PORT)`、`@AutoConfigureRestTestClient`、`@Import(TestcontainersConfiguration.class)` 和 `@MockitoBean(types = {ChatModelFactory.class, WeatherService.class}, enforceOverride = true)`。`@MockitoBean` 是 class-level context 設定的一部分，直接重複宣告可維持相同 cache key。三類都載入相同 context 時無須為重用註解建立自訂測試註解或基底類別。`AssistantTests` 以 `@Autowired` 注入 mock，只在各案例設定 stub，`@MockitoBean` 預設在每個測試後重置。
 
 `TodoApiTests` 透過真 HTTP server 和 PostgreSQL 驗證 CRUD 與持久化，並在 `@AfterEach` 刪除資料，因 HTTP server 和測試方法使用不同交易。`DemoApplicationTests` 對真 Redis 發送 PING 並確認 PONG。`WeatherServiceTests` 是獨立單元測試，不載入 Spring context。
 
@@ -213,8 +231,8 @@ grep 'Spring test ApplicationContext cache statistics' build/test-results/test/T
 
 參考 [Spring context cache](https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/ctx-management/caching.html)、[`@MockitoBean` 重置預設](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/test/context/bean/override/mockito/MockitoBean.html)和 [Testcontainers lifecycle](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html)。
 
-Spring AI 的 Ollama 自動設定需要模型端點，但測試不應為了驗證串流 framing 和事件轉換而下載模型或等待推論。
+手動配置後，`ChatModel` 只存在於單次任務。整合測試替換 Spring 管理的 `ChatModelFactory`，由它回傳測試專用的 mock `ChatModel`。驗證模型清單的 [ChatModelFactoryTests](../src/test/java/com/example/demo/assistant/ChatModelFactoryTests.java) 另外用 JDK 25 [HttpServer](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.httpserver/com/sun/net/httpserver/HttpServer.html) 監聽本機隨機連接埠，確認只收到一次 `GET /api/tags`，無須再啟動 Spring 或 Ollama。
 
 `enforceOverride = true` 要求 Spring 找到並替換既有的 bean，避免在設定有誤時悄悄新增 mock。`getOptions()` 提供 `ChatOptions`，`stream(Prompt)` 回傳 mock `Flux<ChatResponse>`。生產程式仍建立及呼叫真實 Spring AI `ChatClient`，所以測試覆蓋從模型介面後方到 AG-UI/A2UI payload 的整合路徑。分段回應讓文字 delta 的切分和組合可以重現。error publisher 驗證部分輸出後的 `RUN_ERROR`。天氣服務另外 mock，避免 Open-Meteo 網路依賴。
 
-Spring AI 2.1.1 上游 [`DefaultChatClientTests`](https://github.com/spring-projects/spring-ai/blob/v2.1.1/spring-ai-client-chat/src/test/java/org/springframework/ai/chat/client/DefaultChatClientTests.java#L87-L91) 展示直接 Mockito 建立 `ChatModel` mock，[另一個測試](https://github.com/spring-projects/spring-ai/blob/v2.1.1/spring-ai-client-chat/src/test/java/org/springframework/ai/chat/client/DefaultChatClientTests.java#L1480-L1496) stub `stream(Prompt)` 為 `Flux<ChatResponse>` 並驗證真 `ChatClient` 回應。Spring Framework [`@MockitoBean`](https://docs.spring.io/spring-framework/reference/testing/annotations/integration-spring/annotation-mockitobean.html) 讓同一種 seam 能套用於 Spring Boot 整合測試。`@MockitoBean`、`Flux` 和 Mockito 已由目前測試依賴帶入，無需額外新增 Spring AI testing dependency。Spring Data Redis 文件說明 `RedisConnection.ping()` 的命令介面，另可參考 [Spring Boot Testcontainers service connections](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html)。
+Spring AI 2.1.1 上游 [`DefaultChatClientTests`](https://github.com/spring-projects/spring-ai/blob/v2.1.1/spring-ai-client-chat/src/test/java/org/springframework/ai/chat/client/DefaultChatClientTests.java#L87-L91) 展示直接 Mockito 建立 `ChatModel` mock，[另一個測試](https://github.com/spring-projects/spring-ai/blob/v2.1.1/spring-ai-client-chat/src/test/java/org/springframework/ai/chat/client/DefaultChatClientTests.java#L1480-L1496) stub `stream(Prompt)` 為 `Flux<ChatResponse>` 並驗證真 `ChatClient` 回應。Spring Framework [`@MockitoBean`](https://docs.spring.io/spring-framework/reference/testing/annotations/integration-spring/annotation-mockitobean.html) 讓測試能替換 Spring 管理的元件。`@MockitoBean`、`Flux` 和 Mockito 已由目前測試依賴帶入，無需額外新增 Spring AI testing dependency。Spring Data Redis 文件說明 `RedisConnection.ping()` 的命令介面，另可參考 [Spring Boot Testcontainers service connections](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html)。

@@ -5,6 +5,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -24,15 +25,20 @@ import jakarta.validation.constraints.Size;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.ollama.api.OllamaModel;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
@@ -58,59 +64,133 @@ public class AssistantController {
 	private static final int MAX_OUTPUT = 2_048;
 
 	private final ObjectMapper json;
-	private final ObjectProvider<ChatClient.Builder> chatClients;
+	private final ChatModelFactory models;
 	private final WeatherService weather;
-	private final String taskSource;
+	private final OllamaSettings ollama;
+	private final List<String> allowedUrls;
+	private final boolean mock;
 
 	/**
-	 * 注入 JSON 編碼器、延遲取得的模型用戶端，以及天氣查詢服務。
+	 * 啟動時確認是否使用模擬模式，真實模型由每次任務各自選擇。
 	 *
-	 * @param json 用來將事件物件編碼成 JSON
-	 * @param chatClients 僅在呼叫 Ollama 時取得模型用戶端
-	 * @param weather 取得目前天氣的服務
-	 * @param environment 依啟動時的 Spring profile 決定任務建議來源
+	 * @param json 序列化 SSE 事件的 JSON 轉換器
+	 * @param models 建立本次任務所需的模型或讀取 Ollama 清單
+	 * @param weather 取得城市天氣的服務
+	 * @param ollama 預設的本機位址與模型
+	 * @param allowedUrls 開發者額外允許的 Ollama 完整位址
+	 * @param environment 提供啟用中的 Spring profiles
 	 */
-	public AssistantController(ObjectMapper json, ObjectProvider<ChatClient.Builder> chatClients,
-			WeatherService weather, Environment environment) {
+	AssistantController(ObjectMapper json, ChatModelFactory models, WeatherService weather,
+			OllamaSettings ollama, @Value("${demo.ollama.allowed-urls:}") List<String> allowedUrls,
+			Environment environment) {
 		this.json = json;
-		this.chatClients = chatClients;
+		this.models = models;
 		this.weather = weather;
-		this.taskSource = environment.matchesProfiles("mock") ? "mock" : "ollama";
+		this.ollama = ollama;
+		this.allowedUrls = allowedUrls;
+		this.mock = environment.matchesProfiles("mock");
 	}
 
 	/**
-	 * 驗證並排程一次串流回應。天氣城市會在開始串流前先檢查。
+	 * 只讀取本機設定與套件提供的選項。載入首頁時不連線到模型服務。
+	 *
+	 * @return 目前環境可顯示的模型選單
+	 */
+	@GetMapping("/api/agent/models")
+	@Operation(summary = "取得任務助理的模型選項", tags = "AG-UI 助理")
+	ModelMenu modelMenu() {
+		if (mock) return new ModelMenu(true, null, Map.of());
+		var choices = new LinkedHashMap<String, List<String>>();
+		// 僅列出幾個適合示範的文字模型，實際安裝狀態由使用者查詢。
+		choices.put("ollama", List.of(ollama.chat().model(), OllamaModel.GEMMA3.id(),
+				OllamaModel.QWEN3_4B.id(), OllamaModel.LLAMA3_2_3B.id()));
+		choices.putAll(ChatModelFactory.CLOUD_MODELS);
+		return new ModelMenu(false, ollama.baseUrl(), choices);
+	}
+
+	/**
+	 * 讀取指定 Ollama 端點的模型名稱。金鑰與任務內容都不屬於此請求。
+	 *
+	 * @param url 使用者輸入的完整 Ollama 服務位址
+	 * @return 由該服務回報的模型名稱，尚未安裝模型時為空清單
+	 * @throws ResponseStatusException 不允許查詢時回傳 400，無法讀取清單時回傳 502
+	 */
+	@GetMapping("/api/agent/ollama/models")
+	@Operation(summary = "查詢 Ollama 已安裝的模型", tags = "AG-UI 助理")
+	List<String> installedModels(@RequestParam String url) {
+		if (mock) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "模擬模式不連線到 Ollama");
+		checkUrl(url);
+		try {
+			return models.installedModels(url);
+		} catch (RuntimeException failure) {
+			log.warn("無法取得 Ollama 模型清單，原因類型={}", failure.getClass().getSimpleName());
+			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "無法讀取模型清單，請確認 Ollama 位址與服務狀態");
+		}
+	}
+
+	// 僅接受後端核准的完整位址，避免以字首比對誤信不同的主機、路徑或查詢參數。
+	private void checkUrl(String url) {
+		if (url.isBlank() || !(url.equals(ollama.baseUrl()) || url.equals("http://localhost:11434")
+				|| allowedUrls.contains(url))) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "請使用允許的 Ollama 位址");
+		}
+	}
+
+	/**
+	 * 驗證並排程一次串流回應。將金鑰與 AG-UI 請求本文分開，避免被當作事件內容回傳。
 	 *
 	 * @param input 經 Bean Validation 驗證的 AG-UI 請求
+	 * @param apiKey 僅本次雲端任務使用的金鑰
 	 * @return 使用 SSE 傳送事件的 HTTP 200 回應
-	 * @throws ResponseStatusException 城市不在支援清單時回傳 HTTP 400
+	 * @throws ResponseStatusException 回應開始前發現欄位不符時回傳 HTTP 400
 	 */
 	@PostMapping(path = "/api/agent", consumes = MediaType.APPLICATION_JSON_VALUE,
 			produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-	@Operation(summary = "拆解任務或查詢天氣，任務建議來源由伺服器決定", tags = "AG-UI 助理")
+	@Operation(summary = "使用選定的模型拆解任務，或獨立查詢天氣", tags = "AG-UI 助理")
 	@ApiResponse(responseCode = "200", description = "以 SSE 傳送 AG-UI 事件。成功時以 RUN_FINISHED 結束，串流期間發生錯誤時以 RUN_ERROR 結束。",
 			content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE,
 					schema = @Schema(type = "string", description = "SSE data 事件串流")))
 	@ApiResponse(responseCode = "400", description = "請求內容未通過驗證",
 			content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 					schema = @Schema(implementation = ProblemDetail.class)))
-	public ResponseEntity<StreamingResponseBody> run(@Valid @RequestBody AgentRequest input) {
+	public ResponseEntity<StreamingResponseBody> run(@Valid @RequestBody AgentRequest input,
+			@RequestHeader(name = "X-API-Key", required = false) String apiKey) {
 		if (input.weatherRequest() && !WeatherService.supportsCity(input.prompt())) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "僅支援臺北、臺中或高雄");
 		}
+		Selection selected = select(input, apiKey);
 		return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
-				.body(output -> stream(output, input));
+				.body(output -> stream(output, input, selected, apiKey));
 	}
 
-	/**
-	 * 依序輸出本次執行事件，並把串流錯誤轉成安全的 RUN_ERROR 訊息。
-	 *
-	 * @param output HTTP 回應的串流本文
-	 * @param request 已驗證的單輪請求
-	 * @throws IOException 用戶端中斷或回應串流無法寫入
-	 */
-	private void stream(OutputStream output, AgentRequest request) throws IOException {
-		String source = request.weatherRequest() ? "weather" : taskSource;
+	private Selection select(AgentRequest input, String apiKey) {
+		var props = input.forwardedProps();
+		String provider = props == null ? null : props.provider();
+		String model = props == null ? null : props.model();
+		String url = props == null ? null : props.ollamaUrl();
+		if (input.weatherRequest() || mock) {
+			if (provider != null || model != null || url != null || apiKey != null) {
+				throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "天氣與模擬模式不使用模型設定或金鑰");
+			}
+			return new Selection(input.weatherRequest() ? "weather" : "mock", null, null);
+		}
+		if (provider == null || provider.equals("ollama")) {
+			if (apiKey != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "本機 Ollama 不接收金鑰");
+			if (url == null) url = ollama.baseUrl();
+			checkUrl(url);
+			return new Selection("ollama", model == null ? ollama.chat().model() : model, url);
+		}
+		if (url != null || model == null || !ChatModelFactory.CLOUD_MODELS.getOrDefault(provider, List.of()).contains(model)) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "請選擇供應商支援的模型，雲端服務不接受自訂位址");
+		}
+		if (apiKey == null || !apiKey.matches("[!-~]+") || apiKey.contains(",")) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "請提供單一有效的 API Key");
+		}
+		return new Selection(provider, model, null);
+	}
+
+	private void stream(OutputStream output, AgentRequest request, Selection selected, String apiKey) throws IOException {
+		String source = selected.provider();
 		// Spring MVC 非同步回應在本專案設定下使用虛擬執行緒，RUN_FINISHED 會回報實際執行旗標。
 		log.info("助理開始執行 RUN_STARTED，來源={}", source);
 		write(output, Map.of("type", "RUN_STARTED", "threadId", request.threadId(),
@@ -118,8 +198,13 @@ public class AssistantController {
 		try {
 			if (request.weatherRequest()) {
 				write(output, activity(weatherOperations(weather.current(request.prompt()))));
+			} else if (mock) {
+				streamTasks(output, mockDeltas(request.prompt()));
 			} else {
-				streamTasks(output, request.prompt());
+				// 串流完全讀取後才關閉模型連線，瀏覽器中斷時也能釋放資源。
+				try (var session = models.open(source, selected.model(), selected.ollamaUrl(), apiKey)) {
+					streamTasks(output, taskDeltas(session.model(), request.prompt()));
+				}
 			}
 			write(output, Map.of("type", "RUN_FINISHED", "threadId", request.threadId(),
 				"runId", request.runId(), "result", Map.of("mode", source,
@@ -136,20 +221,21 @@ public class AssistantController {
 			Throwable cause = NestedExceptionUtils.getMostSpecificCause(failure);
 			log.warn("助理執行失敗，來源={}，事件=RUN_ERROR，原因類型={}", source, cause.getClass().getSimpleName());
 			String message = "無法完成這次請求，請稍後再試。";
-			if (source.equals("ollama")) {
-				message = cause instanceof TimeoutException
-						? "模型回覆逾時，請縮短任務內容或稍後再試。"
-						: "無法產生建議，請確認本機 Ollama 已啟動並已下載指定的模型。";
+			if (cause instanceof TimeoutException) {
+				message = "模型回覆逾時，請縮短任務內容或稍後再試。";
+			} else if (source.equals("ollama")) {
+				message = "無法產生建議，請確認本機 Ollama 已啟動並已下載指定的模型。";
+			} else if (selected.model() != null) {
+				message = "無法取得雲端建議，請確認 API Key、模型權限與服務狀態。";
 			}
 			write(output, Map.of("type", "RUN_ERROR", "message", message));
 		}
 	}
 
-	private void streamTasks(OutputStream output, String task) throws IOException, InterruptedException {
+	private void streamTasks(OutputStream output, Flux<String> deltas) throws IOException, InterruptedException {
 		// 先送出文字事件。內容完成並解析出可用步驟後，才提交可點選的畫面描述。
 		String messageId = UUID.randomUUID().toString();
 		write(output, Map.of("type", "TEXT_MESSAGE_START", "messageId", messageId, "role", "assistant"));
-		Flux<String> deltas = taskSource.equals("mock") ? mockDeltas(task) : taskDeltas(task);
 		StringBuilder text = new StringBuilder();
 		// Flux 先轉成 JDK Flow，再由 Source 把文字交給 MVC 迴圈。receiveNext 等待下一筆，關閉 Source 會釋放上游訂閱。
 		try (Source<String> source = FlowSourceAdapter.toSource(
@@ -189,17 +275,10 @@ public class AssistantController {
 				"完成「" + subject + "」並檢查結果\n");
 	}
 
-	/**
-	 * 建立 Ollama 任務文字串流。模擬回覆與天氣查詢都不會取得模型用戶端。
-	 *
-	 * @param task 已驗證的任務內容
-	 * @return 依序產生文字片段的 Reactor Flux
-	 */
-	private Flux<String> taskDeltas(String task) {
-		ChatClient.Builder builder = chatClients.getIfAvailable();
-		if (builder == null) throw new IllegalStateException("Ollama 尚未設定");
+	/** 四家供應商共用同一份提示與串流流程，每次只綁定使用者選定的模型。 */
+	private static Flux<String> taskDeltas(ChatModel model, String task) {
 		// 首段文字要等模型載入並讀完輸入，預留 90 秒。開始回覆後，片段間最多等待 30 秒。
-		return builder.build().prompt()
+		return ChatClient.create(model).prompt()
 				.system("請以繁體中文列出三個具體行動，每行一項，約 15 字。只回覆清單。\n"
 						+ "範例：\n1. 整理會議重點\n2. 確認負責人與期限\n3. 寄出會議紀錄")
 				.user(task).stream().content()
@@ -302,7 +381,7 @@ public class AssistantController {
 	 * @param runId 本次執行識別值
 	 * @param protocolVersion 用戶端宣告的 AG-UI 協定版本
 	 * @param messages 唯一一則使用者訊息
-	 * @param forwardedProps 用戶端可指定拆解任務或查詢天氣，任務建議來源由伺服器決定
+	 * @param forwardedProps 用戶端可指定使用選定的模型拆解任務，或獨立查詢天氣
 	 */
 	@Schema(example = """
 			{"threadId":"swagger-demo","runId":"run-1","protocolVersion":"1.0","messages":[{"id":"message-1","role":"user","content":"準備週會簡報"}]}
@@ -356,11 +435,29 @@ public class AssistantController {
 	}
 
 	/**
-	 * 本例將 AG-UI 的 forwardedProps 限定為業務操作。
+	 * 只公開模型選單與預設 Ollama 位址。
+	 *
+	 * @param mock 是否使用模擬回覆
+	 * @param ollamaUrl 頁面預填的位址，模擬模式下省略
+	 * @param models 依供應商分組的範例 ID，模擬模式下為空
+	 */
+	record ModelMenu(boolean mock, String ollamaUrl, Map<String, List<String>> models) { }
+
+	private record Selection(String provider, String model, String ollamaUrl) { }
+
+	/**
+	 * 本例使用 AG-UI 的 forwardedProps 傳遞當次任務選項。
 	 *
 	 * @param mode 拆解任務或查詢天氣，省略時拆解任務
+	 * @param provider 單一供應商，省略時使用本機 Ollama
+	 * @param model 雲端模型 ID 或 Ollama 模型名稱
+	 * @param ollamaUrl 僅限 Ollama 的完整服務位址
 	 */
 	public record ForwardedProps(
 			@Schema(description = "拆解任務或查詢天氣", allowableValues = {"task", "weather"}, defaultValue = "task")
-			@Pattern(regexp = "task|weather") String mode) { }
+			@Pattern(regexp = "task|weather") String mode,
+			@Schema(allowableValues = {"ollama", "anthropic", "openai", "google-genai"})
+			@Pattern(regexp = "ollama|anthropic|openai|google-genai") String provider,
+			@Pattern(regexp = "[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}") String model,
+			@Size(max = 256) String ollamaUrl) { }
 }

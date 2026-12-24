@@ -2,9 +2,9 @@ package com.example.demo;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.demo.assistant.ChatModelFactory;
 import com.example.demo.assistant.WeatherService;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,7 +16,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
-@MockitoBean(types = {ChatModel.class, WeatherService.class}, enforceOverride = true)
+@MockitoBean(types = {ChatModelFactory.class, WeatherService.class}, enforceOverride = true)
 class DemoApplicationTests {
 
 	@Autowired
