@@ -6,22 +6,22 @@
 
 瀏覽器用 `@ag-ui/client` 的 [`HttpAgent`](https://docs.ag-ui.com/sdk/js/client/http-agent) 以 HTTP POST 傳一則 user message 到 `/api/agent`，並解析 SSE 事件。AG-UI 1.0 的 [HTTP+SSE binding](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse) 定義 POST JSON run input 和 `text/event-stream` 回應。SDK 在 request 帶 `protocolVersion: "1.0"`。此端點是本專案的單輪子集。請求包含 `threadId`、`runId` 和一則 `messages`。輸入格式錯誤或操作不受支援時，在串流開始前回 HTTP 400。
 
-每次成功 run 會送 `RUN_STARTED` 和 `RUN_FINISHED`。拆解任務時先送文字 start/content/end，再送 A2UI surface snapshot。查詢天氣時直接送 snapshot。發生串流中錯誤時送 `RUN_ERROR`。事件由 [AssistantController](../src/main/java/com/example/demo/assistant/AssistantController.java) 寫入，Stream-Source 只逐筆提供文字 delta。
+每次成功 run 會送 `RUN_STARTED` 和 `RUN_FINISHED`。任務建議逐筆完整後，在文字串流期間送 A2UI activity；每個 activity 有獨立 `messageId`。天氣查詢直接送 A2UI activity。發生串流中錯誤時送 `RUN_ERROR`。事件由 [AssistantController](../src/main/java/com/example/demo/assistant/AssistantController.java) 寫入，Stream-Source 只逐筆提供文字 delta。
 
-本範例把 A2UI v1.0 operations 放進 AG-UI `ACTIVITY_SNAPSHOT` 的 `content.a2ui_operations`，並設 `activityType: "a2ui-surface"`。文字 delta 是內容進度，不會自行建立卡片，最終 snapshot 才宣告 UI surface 和元件。`activityType` 名稱參考 [AG-UI A2UI middleware 慣例](https://github.com/ag-ui-protocol/ag-ui/blob/main/middlewares/a2ui-middleware/src/index.ts)。這是應用程式的傳輸約定。A2UI v1.0 定義與傳輸無關的 JSON UI message semantics，AG-UI 是可承載它的其中一種 binding。A2UI protocol 版號和 npm package 版號各自獨立。
+本範例把 A2UI v1.0 operations 放進 AG-UI `ACTIVITY_SNAPSHOT` 的 `content.a2ui_operations`，並設 `activityType: "a2ui-surface"`。文字 delta 和 A2UI activity 交錯傳送。第一筆任務 activity 建立 UI surface 和元件；後續 activity 只更新累計元件。`activityType` 名稱參考 [AG-UI A2UI middleware 慣例](https://github.com/ag-ui-protocol/ag-ui/blob/main/middlewares/a2ui-middleware/src/index.ts)。這是應用程式的傳輸約定。A2UI v1.0 定義與傳輸無關的 JSON UI message semantics，AG-UI 是可承載它的其中一種 binding。A2UI protocol 版號和 npm package 版號各自獨立。Spring AI 的 [Craig Walls 進度範例](https://www.linkedin.com/pulse/spring-ai-recipe-reporting-agent-execution-progress-craig-walls-qzngc/)用 `GraphAgent` listener 顯示 graph 內 agent 的執行路徑。本例沒有 `GraphAgent`；本例的 `STEP_STARTED` 和 `STEP_FINISHED` 是 AG-UI run 中的應用程式步驟。事件型別和 run 完成語意見 [AG-UI events](https://docs.ag-ui.com/concepts/events)。
 
 | 邊界 | 本專案實際作法 |
 | --- | --- |
 | AG-UI request | `HttpAgent` 送單輪 POST/SSE，`AssistantController.AgentRequest` 做 Bean Validation |
 | SSE delta | `OutputStream` 寫 `data: JSON` 和空行。`RUN_FINISHED` 帶 `virtualThread` 觀察值 |
 | Reactor 到 Stream-Source | 兩種任務來源共用 `Flux<String>` → `JdkFlowAdapter` → `FlowSourceAdapter` → `Source<String>` |
-| A2UI surface | Basic Catalog 的 `Column`、`Text` 和本地 `SuggestionStep` |
-| 使用者 action | `dispatchAction` → `DayfoldApp.handleA2uiAction` → `POST /api/todos` |
+| A2UI surface | Basic Catalog 的 `Column`、`Text` 和本地 `SuggestionStep`。任務每筆完整建議送一個 activity，元件 ID 穩定並累計更新 |
+| 使用者 action | Lit checkbox action 更新 `/selected/stepN`。`RUN_FINISHED` 後確認才逐筆呼叫 `POST /api/todos` |
 | 任務來源 | `dev,local` 每次只呼叫使用者選定的模型。`dev,mock,local` 將輸入帶入模板 |
 
 ## 看懂一次任務的 JSON
 
-在首頁展開的事件面板只列最多最近八個事件名稱和繁中說明，不呈現原始欄位。要看瀏覽器收到的 payload，送出前開啟開發者工具的 Network，查看 `POST /api/agent` 的 Response 或 EventStream，找到 `ACTIVITY_SNAPSHOT` 並展開 `content.a2ui_operations`。README 的 curl 範例會另送一次請求。以下只節錄部分事件和欄位，欄位名稱與巢狀位置對應實際輸出。
+首頁的 **執行紀錄** 可展開檢視經篩選的 A2UI JSON、元件樹、Surface dataModel 和本地 Action。任務與天氣模式都會列出 A2UI 操作；任務模式另列勾選 Action。紀錄有長度上限，超出時會標示截斷。要看原始 SSE frame，送出前開啟開發者工具的 Network，查看 `POST /api/agent` 的 Response 或 EventStream。README 的 curl 範例會另送一次請求。以下只節錄部分事件和欄位，欄位名稱與巢狀位置對應實際輸出。
 
 請求由 `@ag-ui/client` 的 `HttpAgent` 建立。`threadId` 是對話識別值，`runId` 是本次執行識別值，`messages` 放使用者任務。AG-UI SDK 也會傳 `protocolVersion`。
 
@@ -42,15 +42,16 @@ data: {"type":"RUN_STARTED","threadId":"demo","runId":"demo-run","protocolVersio
 data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"message-id","delta":"確認「安排台南旅行」的目標與期限\n"}
 ```
 
-建議文字結束後，Controller 建立標準 AG-UI `ACTIVITY_SNAPSHOT` 事件。`activityType` 的 `a2ui-surface` 值和 `content.a2ui_operations` 欄位是本專案的承載約定。內層兩筆操作則是 A2UI v1.0。
+第一筆完整建議抵達時，Controller 在文字串流期間建立標準 AG-UI `ACTIVITY_SNAPSHOT`。每筆 activity 的 `messageId` 各自獨立。`activityType` 的 `a2ui-surface` 值和 `content.a2ui_operations` 欄位是本專案的承載約定。首筆內含兩筆 A2UI v1.0 操作；後續 activity 只含累計更新的 `updateComponents`。
 
 ```json
 {
   "type": "ACTIVITY_SNAPSHOT",
+  "messageId": "activity-1",
   "activityType": "a2ui-surface",
   "replace": true,
   "content": {"a2ui_operations": [
-    {"version":"1.0","createSurface":{"surfaceId":"assistant","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
+    {"version":"1.0","createSurface":{"surfaceId":"assistant","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","sendDataModel":true,"dataModel":{"selected":{"step1":false}}}},
     {"version":"1.0","updateComponents":{"surfaceId":"assistant","components":[
       {"id":"root","component":"Column","children":["step1"]},
       {"id":"step1","component":"SuggestionStep","@catalogId":"urn:dayfold:todo:v1","title":"確認「安排台南旅行」的目標與期限"}
@@ -59,7 +60,15 @@ data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"message-id","delta":"確認「
 }
 ```
 
-Controller 的 `taskOperations`、`surfaceOperations` 和 `activity` 組出這段資料。前端 `receiveAgentEvent` 把 `a2ui_operations` 交給 `MessageProcessor`。`@a2ui/lit` renderer 依註冊的 catalog 顯示元件。頁面事件面板記錄事件名稱，沒有解析或展示這段 JSON。卡片按鈕執行本地 `add_suggested_todo` callback，`DayfoldApp.handleA2uiAction` 再呼叫既有 Todo API。取得建議本身不會寫入資料庫。
+下一筆 activity 使用新的 `messageId`，只送一個 `updateComponents` operation。更新的 `root.children` 與元件陣列保留先前建議，再附加新步驟：
+
+```json
+{"type":"ACTIVITY_SNAPSHOT","messageId":"activity-2","activityType":"a2ui-surface","replace":true,"content":{"a2ui_operations":[{"version":"1.0","updateComponents":{"surfaceId":"assistant","components":[{"id":"root","component":"Column","children":["step1","step2"]},{"id":"step1","component":"SuggestionStep","@catalogId":"urn:dayfold:todo:v1","title":"確認「安排台南旅行」的目標與期限"},{"id":"step2","component":"SuggestionStep","@catalogId":"urn:dayfold:todo:v1","title":"整理交通與住宿資料"}]}}]}}
+```
+
+`createSurface.dataModel` 先帶入 `/selected/step1: false`。前端建立 task surface 後，使用 `updateDataModel` 將 `/selected/step1`、`/selected/step2`、`/selected/step3` 都初始化為 `false`。後續 `updateComponents` 不寫 data model，因此不會重置使用者的勾選。
+
+Controller 的 `taskOperations` 和 `weatherOperations` 建立元件樹，再由 `A2uiSurface.messages()` 產生 A2UI 操作。`activity` 包裝操作，每次產生新的 `messageId`。前端 `receiveAgentEvent` 把 `a2ui_operations` 交給 `MessageProcessor`。`@a2ui/lit` renderer 依註冊的 catalog 顯示元件。首頁「執行紀錄」檢視經篩選的 A2UI JSON、元件樹和 Surface dataModel；任務模式另列本地 Action。checkbox 透過本地 action 更新 `/selected/stepN`。收到 `RUN_FINISHED` 後，確認 handler 逐筆呼叫既有 Todo API。生成建議本身不會寫入資料庫。
 
 這幾個名稱負責不同工作。Spring AI 的 `ChatClient` 和選定的 `ChatModel` 產生任務文字，不定義本例的瀏覽器事件面板或 A2UI payload。AG-UI 定義 agent 和前端之間的執行事件及 HTTP+SSE 傳輸。A2UI 定義以 JSON 描述 surface 和元件的格式。Lit 是頁面元件和渲染技術，`@a2ui/lit` 依 A2UI 資料建立 Lit 元件。這是本專案組合方式，不代表 Spring AI 原生支援 A2UI。
 
@@ -75,7 +84,7 @@ Controller 的 `taskOperations`、`surfaceOperations` 和 `activity` 組出這�
 | `AssistantController` | 2,048 個 UTF-16 單元 | 限制串流文字緩衝區，為清單編號、換行與前言留空間。 |
 | `parseSteps` 與 Todo API | 每筆標題 200 個 UTF-16 單元 | 最多顯示三項，超長項目不會成為卡片。 |
 
-例如模型先寫「以下是三項建議」，再列出三個編號步驟。文字事件會照原樣串流。產生卡片時優先採用編號或項目符號開頭的行，避免前言佔掉一個步驟。沒有清單符號時才逐行處理。詳見 [Java 字串長度](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html)、[Jakarta Validation](https://jakarta.ee/specifications/bean-validation/3.1/jakarta-validation-spec-3.1) 與 [Ollama 參數](https://docs.ollama.com/modelfile)。
+例如模型先寫「以下是三項建議」，再列出三個編號步驟。文字事件照原樣串流。只有完整且符合標題限制的行才成為建議，卡片會在該行完成後立即更新。優先採用編號或項目符號開頭的行，避免前言佔掉一個步驟；沒有清單符號時才逐行處理。詳見 [Java 字串長度](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html)、[Jakarta Validation](https://jakarta.ee/specifications/bean-validation/3.1/jakarta-validation-spec-3.1) 與 [Ollama 參數](https://docs.ollama.com/modelfile)。
 
 只有手動執行 `./scripts/pull-ollama-model.sh` 才會下載預設模型。使用雲端供應商、執行 `dev,mock,local` 和跑自動化測試都不用下載模型。各尺寸與實際驗證範圍見[模型選擇筆記](crud-research.md#ollama-模型與實際檢查)。
 
@@ -97,7 +106,7 @@ curl -N http://localhost:8080/api/agent \
   -d '{"threadId":"demo","runId":"demo-run","protocolVersion":"1.0","messages":[{"id":"m1","role":"user","content":"安排台南旅行"}]}'
 ```
 
-在模擬環境中，第一張卡片的標題為 `確認「安排台南旅行」的目標與期限`。模板把換行改成空格，最多保留任務前 80 個 Unicode 碼點，為標題長度限制保留空間。按 **加入待辦** 才會儲存建議。
+在模擬環境中，第一張卡片的標題為 `確認「安排台南旅行」的目標與期限`。模板把換行改成空格，最多保留任務前 80 個 Unicode 碼點，為標題長度限制保留空間。完整建議會逐筆出現；等 `RUN_FINISHED` 後，勾選建議並按 **加入已選取 N 項** 才會儲存。
 
 [AG-UI 1.0 Run Input](https://docs.ag-ui.com/spec/1.0/basic/run-input) 允許省略 `forwardedProps`，由應用程式定義其內容。本專案用 `forwardedProps.mode` 表達操作，`forwardedProps.provider` 指定供應商。省略或傳 `task` 時拆解任務，傳 `weather` 時查詢天氣。若把 `mode` 填為 `mock`、`ollama` 或舊的 `sample`，會觸發 [Spring MVC 驗證](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html)，回傳 HTTP 400 和 ProblemDetail。
 
@@ -115,7 +124,7 @@ curl -N http://localhost:8080/api/agent \
 | 更新畫面 | 讀取 SSE `data` 內的 JSON，依 `type` 處理文字或 A2UI 快照 | 依 SSE 的 `event` 名稱，將 `data` 內的 HTML 片段放入指定區域 |
 | 結束串流 | `RUN_FINISHED` 或 `RUN_ERROR` 結束本次執行 | 以下範例約定收到 `done` 時關閉連線 |
 
-`TEXT_MESSAGE_END` 只代表一則文字訊息結束。此時若關閉連線，就收不到下一筆 `ACTIVITY_SNAPSHOT`，畫面也不會出現建議卡片。
+`TEXT_MESSAGE_END` 只代表一則文字訊息結束。任務卡片 activity 會在文字串流中逐筆送達，因此客戶端仍須讀取到 `RUN_FINISHED` 或 `RUN_ERROR` 才能判定整次執行結果。
 
 以下是替代方案的示意。專案沒有實作這個 GET 端點。假設表單 POST 已建立工作 `abc`，回傳的 HTML 可以這樣指定訂閱位置和更新目標。
 
@@ -142,31 +151,102 @@ data: ok
 
 ## A2UI action 的信任邊界
 
-伺服器傳 A2UI 元件資料。`SuggestionStep` 把 title 當文字顯示。按鈕觸發本地 action callback，頁面檢查非空白 title 後用 Todo REST API 建立資料。建議資料只會在使用者點擊後寫入 PostgreSQL。Todo API 會再次驗證輸入。
+伺服器傳 A2UI 元件資料。`SuggestionStep` 把 title 當文字顯示，checkbox 由自訂 Lit 元件呈現。元件 action 只更新 surface data model 的選取值。收到 `RUN_FINISHED` 後，頁面才逐筆呼叫 Todo REST API；Todo API 會再次驗證輸入。
 
 A2UI component id 使用 `step1`、`weather0` 這類識別值。v1.0 規格的識別值遵守 Unicode identifier 規則，`step-1` 含連字號而不符合。自訂 `SuggestionStep` 宣告 `@catalogId: "urn:dayfold:todo:v1"`。頁面註冊相同 catalog，透過公開的 `dispatchAction` callback 回傳本地 action。A2UI catalog 描述 renderer 可呈現的元件。參考 [A2UI v1.0](https://a2ui.org/specification/v1.0-a2ui/) 和[自訂 Lit 元件指南](https://a2ui.org/guides/authoring-universal-components/)。
 
-## Java 社群套件能簡化這個範例嗎
+<a id="java-社群套件能簡化這個範例嗎"></a>
 
-**2026-12-25 實測建議先保留現有寫法。** 目前只有七種 AG-UI 事件和兩種 A2UI 操作。Java 套件能讓編譯器檢查部分欄位，但要保持相同的 JSON，仍需處理序列化。A2UI 套件的元件驗證還有相依版本衝突。這項取捨只涉及後端。前端已使用 `@ag-ui/client`、`@a2ui/web_core` 和 `@a2ui/lit`。
+## 用 Java 組合 A2UI 畫面
 
-### 從畫面追到程式
+`A2uiSurface`、`Column`、`Text` 和 `CatalogLeaf` 是本專案的教學型純 Java 元件樹。它不依賴 Spring、AG-UI 或 AI。它只實作本例用到的元件與兩種 A2UI v1.0 訊息，不是完整 SDK。
 
-1. [AssistantController](../src/main/java/com/example/demo/assistant/AssistantController.java) 的 `taskOperations` 組出三張模擬建議卡片，`weatherOperations` 組出七段天氣文字。`surfaceOperations` 先建立畫面，再送出元件樹。
-2. `activity` 把 `createSurface`、`updateComponents` 放入 AG-UI 的 `ACTIVITY_SNAPSHOT.content.a2ui_operations`。[前端](../src/main/resources/static/app.js) 的 `receiveAgentEvent` 將這兩個操作交給 A2UI 的 `MessageProcessor`，由 Lit 呈現。
-3. 按下 **加入待辦** 才會從 `SuggestionStep` 送出 action。`handleA2uiAction` 檢查參數後呼叫 Todo API。這套流程沒有讓模型直接寫入資料庫。
+### 建立元件樹
 
-### 同一份測試比較五種組合
+`A2uiSurface.create` 固定採用 A2UI Basic Catalog。根元件 ID 必須是 `root`。用巢狀 Java 物件組合 `Column` 和 `Text`。應用程式用 `CatalogLeaf` 加入自訂 catalog 元件。
 
-基準為 JDK 25、Spring Boot 4.2.1、Spring AI 2.1.1 和 Jackson 3.1.9。在獨立副本只改依賴與 `AssistantController`，沿用全部測試與前端。下表列的是**補齊格式轉換後**的結果。行數包含 import 和註解，僅用來說明這次實作的規模。
+```java
+import java.util.Map;
 
-| 後端方案 | 額外執行期 JAR | Controller 內的 `Map.of` 次數 | Controller 行數 | 通過／執行 |
+import com.example.demo.a2ui.A2uiSurface;
+import com.example.demo.a2ui.CatalogLeaf;
+import com.example.demo.a2ui.Column;
+import com.example.demo.a2ui.Text;
+import tools.jackson.databind.json.JsonMapper;
+
+class A2uiExample {
+	public static void main(String[] args) throws Exception {
+		var surface = A2uiSurface.create("assistant", Column.of("root",
+				Text.of("heading", "旅行建議"),
+				new CatalogLeaf("step1", "SuggestionStep", "urn:dayfold:todo:v1",
+						Map.of("title", "查詢交通"))));
+		var json = JsonMapper.builder().build();
+		System.out.println(json.writeValueAsString(surface.messages()));
+	}
+}
+```
+
+這段程式印出兩筆 A2UI v1.0 message。第一筆建立 surface，第二筆送出攤平後的元件清單。`children` 欄位只放 ID，renderer 依 ID 組回階層。
+
+```json
+[
+  {
+    "version": "1.0",
+    "createSurface": {
+      "surfaceId": "assistant",
+      "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+    }
+  },
+  {
+    "version": "1.0",
+    "updateComponents": {
+      "surfaceId": "assistant",
+      "components": [
+        {"id": "root", "component": "Column", "children": ["heading", "step1"]},
+        {"id": "heading", "component": "Text", "text": "旅行建議"},
+        {"id": "step1", "component": "SuggestionStep", "@catalogId": "urn:dayfold:todo:v1", "title": "查詢交通"}
+      ]
+    }
+  }
+]
+```
+
+`Component` 是 sealed interface，只允許 `Column`、`Text` 和 `CatalogLeaf`。套件用窮盡 switch 編碼每一種型別。建構子檢查 root、重複 ID、必要欄位和自訂欄位。ID 與自訂屬性名稱使用 `[A-Za-z_][A-Za-z0-9_]*` ASCII 子集。A2UI 規格依 UAX #31 接受 Unicode 識別值，所以本例範圍更窄。
+
+`CatalogLeaf` 使用 `Map<String, String>`，不替通用元件預設 `title`。它拒絕 `id`、`component`、`catalogId` 和任何 `@` 開頭欄位，也拒絕保留元件 `Surface` 和冒用 Basic Catalog 的 catalog ID。助理 Controller 的 `suggestionStep(id, title)` 工廠只建立 `SuggestionStep`，要求 title 非空白且最多 200 個 UTF-16 單元。
+
+`CatalogLeaf.catalogId` 只覆寫該元件使用的 catalog。它不會改變 root `Column`、`Text` 或同一棵樹其他元件的 catalog。本例的 renderer 註冊 `urn:dayfold:todo:v1`，所以只有 `SuggestionStep` 使用該 catalog。renderer 必須提供相同 catalog 定義才能呈現自訂元件。
+
+### 看任務與天氣怎麼使用
+
+`AssistantController.taskOperations` 緩衝文字片段，只在完整行驗證後加入累計的 `SuggestionStep` 元件樹。模型正常結束時，解析器也會處理最後一行，即使最後一行沒有換行。首筆使用 `messages(true, dataModel)` 建立 surface 並啟用 `sendDataModel`；後續只取元件更新。頁面以 `/selected/step1`、`/selected/step2` 和 `/selected/step3` 保存勾選值，初始皆為 `false`。自訂 Lit checkbox 用 A2UI action 更新對應值。收到 `RUN_FINISHED` 後，確認按鈕才逐筆呼叫 Todo API。HTTP 4xx 會把該項標記為失敗並允許重試；逾時或其他結果不明時，前端重新讀取 Todo 清單並標記為待確認，不會重送該項。先由使用者核對清單，再決定後續處理。
+
+`weatherOperations` 建立 `weather` surface 的 `Column` root 和七個 `Text` 元件，並以一次 `updateDataModel` 更新 `/weather`。每個 `Text.text` 使用 A2UI v1.0 `@path`，例如：
+
+```json
+{"version":"1.0","updateDataModel":{"surfaceId":"weather","path":"/weather","value":{"city":"臺北","condition":"多雲","temperature":"氣溫 22.5 °C","humidity":"濕度 70%","windSpeed":"風速 8.2 km/h","time":"資料時間 2026-12-22T10:00","source":"資料來源 Open-Meteo"}}}
+```
+
+資料更新後，前端用 `MessageProcessor.getRendererDataModel("1.0")` 讀取 renderer data model，依每個 `Text.text["@path"]` 解析值，再送一筆 `updateComponents` 把 `Text.text` 設成字串。這是本例為 renderer 相容所做的處理；保留 v1.0 `@path` message，並在套用元件時解析綁定。後續查詢既有 `weather` surface 時，後端只送 `updateDataModel`，前端再更新七個 `Text` 元件。
+
+任務與天氣操作都由 `activity` 放進 `ACTIVITY_SNAPSHOT.content.a2ui_operations`。每個 task activity 使用獨立 `messageId`。AG-UI 事件、錯誤處理和 SSE 順序沿用既有流程。
+
+### 為何採用專案內小套件
+
+2026-12-25 的第一次 POC 用 45 項既有測試比較五種組合。下表的「原始寫法」指尚未加入 Java 元件樹的 controller。數字保留為當時紀錄，不能代表目前的檔案行數或測試總數。
+
+| POC 方案 | 額外執行期 JAR | Controller 的 `Map.of` 呼叫 | Controller 行數 | POC 通過／執行 |
 | --- | ---: | ---: | ---: | ---: |
-| 現況 | 0 | 18 | 463 | 45／45 |
+| 原始寫法 | 0 | 18 | 463 | 45／45 |
 | `com.ag-ui.community:java-core:0.1.1` | 1 | 10 | 469 | 45／45 |
 | `com.kutaybuyukkorukcu.a2ui.runtime:a2ui-runtime-core:3.0.0` | 3 | 14 | 464 | 45／45 |
 | 上述兩者並用 | 4 | 6 | 470 | 45／45 |
-| 獨立維護的 `io.github.ag-ui-4j:core:0.2.0` | 1 | 10 | 469 | 45／45 |
+| `io.github.ag-ui-4j:core:0.2.0` | 1 | 10 | 469 | 45／45 |
+
+<details>
+<summary>2026-12-25 社群套件 POC 原始證據與重跑方法</summary>
+
+以下內容是 2026-12-25 的 POC 記錄，基準為 JDK 25、Spring Boot 4.2.1、Spring AI 2.1.1、Jackson 3.1.9 和當時 45 項測試。這些診斷描述當時獨立副本的套件組合，不代表目前小套件的功能或驗收結果。
 
 **AG-UI 事件。** [AG-UI 將 Java SDK 移出主儲存庫](https://github.com/ag-ui-protocol/ag-ui/pull/2056)後，也檢查了 [ag-ui-4j 的發行版](https://github.com/ag-ui-4j/ag-ui/releases/tag/V0.2.0)。兩組 Java record 直接交給 Jackson 3 時，七種事件都缺 `type`，角色變成 `ASSISTANT`。[RunStartedEvent](https://github.com/ag-ui-4j/ag-ui/blob/V0.2.0/core/src/main/java/io/github/agui4j/core/event/RunStartedEvent.java) 也沒有 `protocolVersion`。實驗在輸出時移除空值，補上事件類型、小寫角色及[雙方宣告的協定版本](https://docs.ag-ui.com/spec/1.0/basic/run-input)。另測 [ag-ui-spring-server-core 4.1.0](https://repo.maven.apache.org/maven2/com/ag-ui/community/ag-ui-spring-server-core/4.1.0/) 的 `JacksonSerializer`，它使用 Jackson 2，能處理類型和角色，仍需補上版本。
 
@@ -196,9 +276,36 @@ grep 'contextLoads' build/test-results/test/TEST-*.xml
 
 五組 XML 與 Chrome 開啟的 HTML 報告均為 45 項通過，零失敗、錯誤或跳過。每組各載入一次 Spring 上下文，共用該輪的 PostgreSQL 和 Redis。另以虛擬執行緒擷取 Controller 輸出，將隨機訊息 ID 按出現順序對應，忽略 JSON 物件欄位順序後，任務 8 筆、天氣 3 筆、錯誤 2 筆事件逐一相同。
 
-Chrome 以原版前端重播各組事件，確認點擊前無寫入、點擊後只送一次正確的 Todo POST、天氣顯示七段文字、錯誤時清除舊畫面。重播時攔截了 POST，真實 HTTP 與 PostgreSQL 由整合測試另行驗證。未呼叫外部模型或天氣服務。
+這是 POC 當時以舊版 Chrome 前端重播各組事件的歷史結果，確認舊版點擊前無寫入、點擊後只送一次 Todo POST、天氣顯示七段文字、錯誤時清除舊畫面。重播時攔截了 POST，真實 HTTP 與 PostgreSQL 由整合測試另行驗證。未呼叫外部模型或天氣服務；目前互動請依 README 的「執行紀錄」與勾選確認教學操作。
 
 若未來增加工具呼叫、狀態同步等事件，可再評估 AG-UI 的型別效益。A2UI 端則先等驗證器能與 Spring AI 共存，並用同一張跨 catalog 卡片複測。
+
+</details>
+
+POC 發現社群套件直接用 Jackson 3 輸出時仍需補協定欄位或轉換格式。A2UI Runtime 還與 Spring AI 帶入的 networknt validator 版本衝突。本套件只表達目前需要的元件和訊息，讓 Jackson 3 序列化一般 Map，不加執行期相依。代價是它不涵蓋 A2UI 其他元件、資料模型更新、函式呼叫或完整 catalog 驗證。
+
+Spring AI 2.1.1 解析 `json-schema-validator` 3.0.1。A2UI Runtime 3.0.0 宣告 1.5.2。先前的獨立 POC 在 3.0.1 呼叫該套件的 A2UI catalog validator 時遇到 `NoClassDefFoundError`。本專案只用 networknt 驗證官方 wire schema，並把依賴放在測試範圍。
+
+### 測試驗證到哪裡
+
+測試資源保存 A2UI 官方 v1.0 `agent_to_renderer.json`、`common_types.json` 和 Apache-2.0 LICENSE。來源固定為 [a2ui-project/a2ui revision `c2e13e5a6018f0a4305a808212bcfe155e8262e0`](https://github.com/a2ui-project/a2ui/tree/c2e13e5a6018f0a4305a808212bcfe155e8262e0/specification/v1_0/json)。測試不連網。Java regex 不支援 schema 的 XID properties，所以測試載入器只把兩個 pattern 改成與本套件 ID 限制相同的 ASCII 子集。原始 schema 檔案不修改。
+
+`AssistantTests` 透過 HTTP 取得任務和天氣輸出，再逐筆驗證 A2UI envelope 和 common component 欄位。缺少 `version` 的反例會失敗。測試也檢查 `Text.text`、`Column.children` 和 `SuggestionStep.title`。這些檢查不代表完整 Basic 或 Todo catalog schema 驗證，也不涵蓋 renderer 的互動行為。`build.gradle` 只有在測試範圍直接宣告 `json-schema-validator:3.0.1`。Spring AI 2.1.1 也會在 runtime 傳遞引入 3.0.1。純 Java 元件套件不呼叫驗證器。schema 驗證使用本機測試資源，不需要連外。Gradle 第一次下載 Wrapper 和相依套件仍需要網路。
+
+### 重跑測試
+
+在可啟動 Docker 容器的 JDK 25 環境執行下列命令。Testcontainers 會啟動 PostgreSQL 和 Redis。schema 檔案留在測試資源內。
+
+```sh
+./gradlew --no-daemon clean test
+./gradlew --no-daemon javadoc
+grep '<testsuite ' build/test-results/test/TEST-*.xml
+grep 'contextLoads' build/test-results/test/TEST-*.xml
+```
+
+2026-12-25 的歷史驗收報告記錄 7 個 XML 測試套件和 50 項測試，skipped、failures、errors 都是 0。這是該日報告的結果；每次驗收的測試數以當次 XML 的 `tests` 數量和 HTML 報告為準。`contextLoads()` 在 `DemoApplicationTests` 執行。自動化天氣測試使用 mock，不驗證 Open-Meteo 的可用性。
+
+2026-12-25 另以 Chrome 啟動 `dev,mock,local` 做瀏覽器實測。加入一筆建議後重整仍可讀取。HTTP PUT 回 200，DELETE 回 204，刪除後 GET 回 404。真實天氣回傳七項資料，Swagger UI 回 200。這次沒有執行真實模型。
 
 ## 虛擬執行緒與逐筆串流
 
@@ -216,7 +323,7 @@ curl -N http://localhost:8080/api/agent \
   -d '{"threadId":"demo","runId":"weather-1","protocolVersion":"1.0","messages":[{"id":"m2","role":"user","content":"臺北"}],"forwardedProps":{"mode":"weather"}}'
 ```
 
-在首頁送出任務後，點「加入待辦」並重新載入，檢查真實 HTTP 與 PostgreSQL 往返。`deliversStartedEventBeforeTheWorkCanFinish` 用 JDK `HttpClient` 串流讀取，把 weather mock 暫停在 `CompletableFuture`。收到 `RUN_STARTED` 後才完成 future，接著斷言 `ACTIVITY_SNAPSHOT` 和 `RUN_FINISHED`。測試使用 mocked weather service，不外連 Open-Meteo。
+在首頁送出任務後，等候 `RUN_FINISHED`、選取建議並確認，再重新載入檢查真實 HTTP 與 PostgreSQL 往返。`deliversStartedEventBeforeTheWorkCanFinish` 用 JDK `HttpClient` 串流讀取，把 weather mock 暫停在 `CompletableFuture`。收到 `RUN_STARTED` 後才完成 future，接著斷言 `ACTIVITY_SNAPSHOT` 和 `RUN_FINISHED`。測試使用 mocked weather service，不外連 Open-Meteo。
 
 `AssistantTests` 注入由 `@MockitoBean` 替換的 `ChatModelFactory` 和 `WeatherService`。測試讓工廠回傳 mock `ChatModel`，由 `stream(Prompt)` 提供含多個 delta 的 `Flux<ChatResponse>`。另一案例在部分輸出後產生 stream error，檢查 `RUN_ERROR` 並保留已送達的 delta。請求仍經過真實 `ChatClient`、AG-UI SSE、A2UI snapshot 組裝、Stream-Source 和 Spring MVC，只替換模型與天氣邊界。測試設定見[研究筆記](crud-research.md#測試中保留真資料服務並替換模型)。
 
@@ -226,7 +333,7 @@ Testcontainers 保留 PostgreSQL 和 Redis，`contextLoads()` 只確認應用程
 
 時序測試 `deliversStartedEventBeforeTheWorkCanFinish` 確認 `RUN_STARTED` 會先於尚未完成的 weather 工作送達。Spring MVC response flush 和 A/B 結果見[研究筆記](crud-research.md#javadoc-與-sse-flush-實測)。
 
-天氣查詢僅允許臺北、臺中、高雄，按下「查詢天氣」才使用 Open-Meteo。回傳的是目前天氣模型值，時間解析度為 15 分鐘。免費 API 只適用非商業用途，見[文件](https://open-meteo.com/en/docs)和[條款](https://open-meteo.com/en/terms)。
+天氣查詢僅允許臺北、臺中、高雄，按下「查詢天氣」才使用 Open-Meteo。回傳的是目前天氣模型值，時間解析度為 15 分鐘。前端保留 `Text.text` 的 `@path`，透過 `getRendererDataModel("1.0")` 讀取值，再更新 `Text` 元件文字，以配合目前 renderer。免費 API 只適用非商業用途，見[文件](https://open-meteo.com/en/docs)和[條款](https://open-meteo.com/en/terms)。
 
 OpenAI 的[智慧介面文章](https://openai.com/zh-Hant/index/gpt-6-for-everyone/)介紹以互動 UI 組合回答的產品概念。A2UI 是 schema-driven generative UI 協定，描述 component tree 和資料，再由 renderer 依 catalog 呈現。本頁以 A2UI operations 描述 surface，由 `@a2ui/web_core` 的 `MessageProcessor` 處理，再交給 `@a2ui/lit` 以 [Lit](https://lit.dev/docs/) 呈現。HTMX 則用伺服器產生的 HTML 片段更新 DOM，適合以片段為主的頁面。
 

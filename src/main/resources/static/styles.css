@@ -103,7 +103,7 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 .todo-check svg { width: 14px; height: 14px; }
 .is-done .todo-check { border-color: #5f83da; background: #5f83da; }
 .todo-title { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #35435a; font-size: 14px; line-height: 1.5; }
-.is-done .todo-title { color: #737f93; text-decoration: line-through; }
+.is-done .todo-title { color: #596579; text-decoration: line-through; }
 .todo-actions { display: flex; gap: 2px; }
 .icon-button { display: grid; width: 32px; height: 32px; padding: 0; place-items: center; border: 0; border-radius: 8px; background: transparent; color: #65758e; cursor: pointer; }
 .icon-button:hover { background: #f2f5fa; color: var(--blue); }
@@ -163,9 +163,31 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 .mode-controls textarea { field-sizing: content; min-height: 40px; max-height: 180px; padding-block: 9px; line-height: 20px; resize: vertical; }
 .primary-button { flex: none; min-width: 94px; min-height: 40px; padding: 0 12px; border-radius: 8px; }
 .assistant-output { min-height: 70px; padding: 12px 1px 3px; }
-.output-status { margin: 0 0 8px; color: #53647e; font-size: 13px; }
+.output-status { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 0 0 8px; color: #53647e; font-size: 13px; overflow-wrap: anywhere; }
+.status-dot { display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: #6d8bd4; box-shadow: 0 0 0 3px #edf2ff; }
+.elapsed { margin-left: auto; color: #596579; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .status-dot { animation: status-breathe 1.8s ease-in-out infinite; }
+}
+@keyframes status-breathe { 50% { opacity: .45; transform: scale(.85); } }
+.run-steps { display: grid; gap: 7px; margin: 10px 0 12px; padding: 0; list-style: none; }
+.run-step { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 9px 10px; border: 1px solid #e9edf5; border-radius: 9px; background: #fbfcff; }
+.run-step.running { border-color: #d8e2fb; background: #f6f8ff; }
+.step-indicator { display: grid; flex: none; width: 19px; height: 19px; place-items: center; border: 1px solid #ccd6e8; border-radius: 50%; color: #4e70c3; font-size: 11px; font-weight: 700; }
+.run-step.running .step-indicator { border-color: #7893d5; background: #e9efff; box-shadow: inset 0 0 0 4px #f6f8ff; }
+.run-step.done .step-indicator { border-color: #d7e8df; background: #edf7f1; color: #397553; }
+.step-copy { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.step-name { color: #42526c; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.step-note { color: #7b8799; font-size: 10px; }
+.step-time { color: #596579; font-size: 11px; font-variant-numeric: tabular-nums; }
 .thread-note { color: #53647e; }
 .assistant-answer { margin: 0; color: #35435a; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.suggestion-confirm { padding: 12px; margin-top: 10px; border: 1px solid #e3eaf5; border-radius: 10px; background: #fbfcff; }
+.suggestion-confirm > p { margin: 0 0 10px; color: #53647e; font-size: 12px; line-height: 1.5; }
+.suggestion-submit { width: 100%; }
+.suggestion-results { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+.suggestion-results li { display: flex; justify-content: space-between; gap: 10px; color: #35435a; font-size: 12px; }
+.suggestion-results span { color: #68768b; text-align: right; }
 .a2ui-host:empty { display: none; }
 .a2ui-host a2ui-surface { display: block; }
 .source-link { display: inline-block; margin-top: 8px; color: var(--blue-dark); font-size: 13px; text-decoration: none; }
@@ -177,10 +199,18 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 .event-details[open] summary::after { content: "−"; }
 .event-list { display: grid; gap: 5px; padding: 8px 0 4px; }
 .event-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; color: #53647e; font-size: 12px; }
+.event-row time { margin-left: auto; color: #596579; font-size: 11px; font-variant-numeric: tabular-nums; }
 .event-list code { padding: 4px 6px; border-radius: 5px; background: #f3f5f9; color: #52627b; font-size: 11px; }
 .event-list > span { font-size: 12px; }
+.activity-inspector { display: grid; gap: 5px; padding: 0 0 8px; }
+.activity-inspector details { border: 1px solid #edf0f5; border-radius: 7px; background: #fbfcfe; }
+.activity-inspector summary { padding: 7px 9px; color: #53647e; font-size: 11px; cursor: pointer; }
+.activity-inspector pre { max-height: 220px; overflow: auto; padding: 0 9px 9px; margin: 0; color: #42526c; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 :focus-visible { outline: 2px solid #6786d6; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .status-dot { animation: none; }
+}
 
 @media (max-width: 760px) {
   .masthead { height: 56px; padding: 0 18px; }
@@ -198,8 +228,16 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
   .masthead { padding: 0 14px; }
   .hero-art { right: -30px; width: 105%; }
   .todo-actions { gap: 0; }
-  .icon-button { width: 30px; }
 }
 @media (max-width: 470px), (min-width: 761px) and (max-width: 960px) {
   .model-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (pointer: coarse) {
+  .todo-check, .icon-button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .todo-check, .is-done .todo-check { border: 0; background: transparent; }
+  .todo-check::before { content: ""; grid-area: 1 / 1; box-sizing: border-box; width: 21px; height: 21px; border: 1.5px solid #bdc9da; border-radius: 7px; background: #fff; }
+  .todo-check:hover::before { border-color: var(--blue); }
+  .is-done .todo-check::before { border-color: #5f83da; background: #5f83da; }
+  .todo-check svg { grid-area: 1 / 1; }
 }

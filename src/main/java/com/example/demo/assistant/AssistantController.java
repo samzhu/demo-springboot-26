@@ -11,6 +11,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 
+import com.example.demo.a2ui.A2uiSurface;
+import com.example.demo.a2ui.CatalogLeaf;
+import com.example.demo.a2ui.Column;
+import com.example.demo.a2ui.Component;
+import com.example.demo.a2ui.Text;
 import io.spring.streamsource.Source;
 import io.spring.streamsource.flow.FlowSourceAdapter;
 import io.swagger.v3.oas.annotations.Operation;
@@ -57,9 +62,8 @@ import tools.jackson.databind.ObjectMapper;
 public class AssistantController {
 
 	private static final Logger log = LoggerFactory.getLogger(AssistantController.class);
-
-	private static final String BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 	private static final String TODO_CATALOG = "urn:dayfold:todo:v1";
+
 	// 文字緩衝區也要容納編號和換行。這裡計算 UTF-16 單元，模型的 token 上限另由 YAML 設定。
 	private static final int MAX_OUTPUT = 2_048;
 
@@ -155,6 +159,10 @@ public class AssistantController {
 					schema = @Schema(implementation = ProblemDetail.class)))
 	public ResponseEntity<StreamingResponseBody> run(@Valid @RequestBody AgentRequest input,
 			@RequestHeader(name = "X-API-Key", required = false) String apiKey) {
+		if (input.forwardedProps() != null && Boolean.TRUE.equals(input.forwardedProps().weatherSurfaceReady())
+				&& !input.weatherRequest()) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "weatherSurfaceReady 僅適用天氣查詢");
+		}
 		if (input.weatherRequest() && !WeatherService.supportsCity(input.prompt())) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "僅支援臺北、臺中或高雄");
 		}
@@ -196,16 +204,25 @@ public class AssistantController {
 		write(output, Map.of("type", "RUN_STARTED", "threadId", request.threadId(),
 				"runId", request.runId(), "protocolVersion", "1.0"));
 		try {
+			String stepName = request.weatherRequest() ? "fetchWeather" : mock ? "mockTasks" : "generateTasks";
+			write(output, Map.of("type", "STEP_STARTED", "stepName", stepName));
+			List<Map<String, Object>> operations;
 			if (request.weatherRequest()) {
-				write(output, activity(weatherOperations(weather.current(request.prompt()))));
+				boolean surfaceReady = request.forwardedProps() != null
+						&& Boolean.TRUE.equals(request.forwardedProps().weatherSurfaceReady());
+				operations = weatherOperations(weather.current(request.prompt()), surfaceReady);
 			} else if (mock) {
-				streamTasks(output, mockDeltas(request.prompt()));
+				streamTasks(output, mockDeltas(request.prompt()), true);
+				operations = List.of();
 			} else {
 				// 串流完全讀取後才關閉模型連線，瀏覽器中斷時也能釋放資源。
 				try (var session = models.open(source, selected.model(), selected.ollamaUrl(), apiKey)) {
-					streamTasks(output, taskDeltas(session.model(), request.prompt()));
+					streamTasks(output, taskDeltas(session.model(), request.prompt()), false);
 				}
+				operations = List.of();
 			}
+			write(output, Map.of("type", "STEP_FINISHED", "stepName", stepName));
+			if (!operations.isEmpty()) write(output, activity(operations));
 			write(output, Map.of("type", "RUN_FINISHED", "threadId", request.threadId(),
 				"runId", request.runId(), "result", Map.of("mode", source,
 						"virtualThread", Thread.currentThread().isVirtual())));
@@ -232,30 +249,42 @@ public class AssistantController {
 		}
 	}
 
-	private void streamTasks(OutputStream output, Flux<String> deltas) throws IOException, InterruptedException {
-		// 先送出文字事件。內容完成並解析出可用步驟後，才提交可點選的畫面描述。
+	private void streamTasks(OutputStream output, Flux<String> deltas, boolean knownPlainLines)
+			throws IOException, InterruptedException {
+		// 文字維持單一訊息；每筆完整建議以獨立 activity 即時更新可操作的元件樹。
 		String messageId = UUID.randomUUID().toString();
 		write(output, Map.of("type", "TEXT_MESSAGE_START", "messageId", messageId, "role", "assistant"));
-		StringBuilder text = new StringBuilder();
+		int outputLength = 0;
+		var suggestions = new SuggestionStream(knownPlainLines);
+		List<String> steps = new ArrayList<>();
+		boolean truncated = false;
 		// Flux 先轉成 JDK Flow，再由 Source 把文字交給 MVC 迴圈。receiveNext 等待下一筆，關閉 Source 會釋放上游訂閱。
 		try (Source<String> source = FlowSourceAdapter.toSource(
 				JdkFlowAdapter.publisherToFlowPublisher(deltas), 1)) {
 			while (source.receiveNext()) {
 				String delta = source.next();
 				if (delta.isEmpty()) continue;
-				int remaining = MAX_OUTPUT - text.length();
-				if (remaining <= 0) break;
-				if (delta.length() > remaining) break;
-				text.append(delta);
+				int remaining = MAX_OUTPUT - outputLength;
+				if (delta.length() > remaining) {
+					truncated = true;
+					break;
+				}
+				outputLength += delta.length();
 				write(output, Map.of("type", "TEXT_MESSAGE_CONTENT", "messageId", messageId, "delta", delta));
-				if (text.length() >= MAX_OUTPUT) break;
+				for (String title : suggestions.accept(delta)) {
+					steps.add(title);
+					write(output, activity(taskOperations(steps, steps.size() == 1)));
+				}
 			}
 		}
-		List<String> steps = parseSteps(text.toString());
+		if (truncated) throw new IllegalStateException("模型回覆超過長度上限");
+		for (String title : suggestions.finish()) {
+			steps.add(title);
+			write(output, activity(taskOperations(steps, steps.size() == 1)));
+		}
 		if (steps.isEmpty()) throw new IllegalStateException("沒有可用的建議步驟");
 		write(output, Map.of("type", "TEXT_MESSAGE_END", "messageId", messageId));
 		log.debug("已建立 {} 項建議", steps.size());
-		write(output, activity(taskOperations(steps)));
 	}
 
 	/**
@@ -285,66 +314,109 @@ public class AssistantController {
 				.timeout(Mono.delay(Duration.ofSeconds(90)), delta -> Mono.delay(Duration.ofSeconds(30)));
 	}
 
-	/**
-	 * 將文字片段合併後整理成最多三項可顯示建議。
-	 *
-	 * @param output 已受總長度限制的文字
-	 * @return 去除清單符號且符合長度限制的步驟
-	 */
-	private static List<String> parseSteps(String output) {
-		// 有清單符號時只取清單，避免把模型的前言當成待辦。純文字回覆則逐行處理。
-		var prefix = java.util.regex.Pattern.compile("^(?:[-*•]|\\d+[.)、])\\s*");
-		List<String> lines = output.lines().map(String::strip).toList();
-		List<String> items = lines.stream().filter(prefix.asPredicate()).toList();
-		return (items.isEmpty() ? lines : items).stream()
-				.map(line -> prefix.matcher(line).replaceFirst(""))
-				.filter(line -> !line.isBlank())
-				.filter(line -> line.length() <= 200)
-				.limit(3).toList();
-	}
-
-	private List<Map<String, Object>> taskOperations(List<String> steps) {
-		List<Map<String, Object>> components = new ArrayList<>();
-		List<String> children = new ArrayList<>();
+	private List<Map<String, Object>> taskOperations(List<String> steps, boolean createSurface) {
+		List<Component> children = new ArrayList<>();
 		for (int i = 0; i < steps.size(); i++) {
-			String id = "step" + (i + 1);
-			children.add(id);
-			components.add(Map.of("id", id, "component", "SuggestionStep",
-					"@catalogId", TODO_CATALOG, "title", steps.get(i)));
+			children.add(suggestionStep("step" + (i + 1), steps.get(i)));
 		}
-		return surfaceOperations(children, components);
-	}
-
-	private List<Map<String, Object>> weatherOperations(WeatherService.Current current) {
-		List<Map<String, Object>> components = new ArrayList<>();
-		List<String> children = new ArrayList<>();
-		List<String> facts = List.of(current.city() + "天氣", current.condition(),
-				"氣溫 " + current.temperature() + " °C", "濕度 " + current.humidity() + "%",
-				"風速 " + current.windSpeed() + " km/h", "資料時間 " + current.time(), "資料來源 Open-Meteo");
-		for (int i = 0; i < facts.size(); i++) {
-			String id = "weather" + i;
-			children.add(id);
-			components.add(Map.of("id", id, "component", "Text", "text", facts.get(i)));
+		var surface = A2uiSurface.create("assistant", new Column("root", children));
+		if (createSurface) {
+			return surface.messages(true, Map.of("selected", Map.of("step1", false)));
 		}
-		return surfaceOperations(children, components);
+		return List.of(surface.updateComponents());
 	}
 
-	/**
-	 * 建立 A2UI surface 並更新元件樹。children 列出 root 要依序呈現的元件 ID，讓 renderer 能找到各子元件。
-	 *
-	 * @param children 根元件依序呈現的子元件 ID
-	 * @param components 要送到 renderer 的元件描述
-	 * @return 依序包含 createSurface 與 updateComponents 的操作
-	 */
-	private static List<Map<String, Object>> surfaceOperations(List<String> children,
-			List<Map<String, Object>> components) {
-		components.addFirst(Map.of("id", "root", "component", "Column", "children", children));
-		return List.of(createSurface(), Map.of("version", "1.0", "updateComponents",
-				Map.of("surfaceId", "assistant", "components", components)));
+	private static final class SuggestionStream {
+		private static final java.util.regex.Pattern PREFIX =
+				java.util.regex.Pattern.compile("^(?:[-*•]|\\d+[.)、])\\s*(.*)$");
+		private final StringBuilder line = new StringBuilder();
+		private final List<String> plainLines = new ArrayList<>();
+		private final boolean knownPlainLines;
+		private int emitted;
+		private boolean marked;
+
+		private SuggestionStream(boolean knownPlainLines) {
+			this.knownPlainLines = knownPlainLines;
+		}
+
+		private List<String> accept(String delta) {
+			List<String> added = new ArrayList<>();
+			for (int i = 0; i < delta.length(); i++) {
+				char character = delta.charAt(i);
+				if (character == '\n') {
+					acceptLine(line.toString(), added);
+					line.setLength(0);
+				} else {
+					line.append(character);
+				}
+			}
+			return added;
+		}
+
+		private List<String> finish() {
+			List<String> added = new ArrayList<>();
+			acceptLine(line.toString(), added);
+			if (!marked) {
+				for (String plain : plainLines) add(plain, added);
+			}
+			line.setLength(0);
+			plainLines.clear();
+			return added;
+		}
+
+		private void acceptLine(String value, List<String> added) {
+			String candidate = value.strip();
+			var matcher = PREFIX.matcher(candidate);
+			if (matcher.matches()) {
+				if (!marked) plainLines.clear();
+				marked = true;
+				add(matcher.group(1), added);
+			} else if (!marked && knownPlainLines) {
+				add(candidate, added);
+			} else if (!marked) {
+				plainLines.add(candidate);
+			}
+		}
+
+		private void add(String value, List<String> added) {
+			String title = value.strip();
+			if (emitted < 3 && !title.isBlank() && title.length() <= 200) {
+				emitted++;
+				added.add(title);
+			}
+		}
 	}
 
-	private static Map<String, Object> createSurface() {
-		return Map.of("version", "1.0", "createSurface", Map.of("surfaceId", "assistant", "catalogId", BASIC_CATALOG));
+	private static CatalogLeaf suggestionStep(String id, String title) {
+		if (title == null || title.isBlank() || title.length() > 200) {
+			throw new IllegalArgumentException("建議標題必須是非空白文字且不超過 200 個 UTF-16 單元");
+		}
+		return new CatalogLeaf(id, "SuggestionStep", TODO_CATALOG, Map.of("title", title));
+	}
+
+	private List<Map<String, Object>> weatherOperations(WeatherService.Current current, boolean surfaceReady) {
+		Map<String, String> values = Map.of(
+				"city", current.city(),
+				"condition", current.condition(),
+				"temperature", "氣溫 " + current.temperature() + " °C",
+				"humidity", "濕度 " + current.humidity() + "%",
+				"windSpeed", "風速 " + current.windSpeed() + " km/h",
+				"time", "資料時間 " + current.time(),
+				"source", "資料來源 Open-Meteo");
+		var data = A2uiSurface.updateDataModel("weather", "/weather", values);
+		if (surfaceReady) return List.of(data);
+
+		List<Component> children = List.of(Text.bound("weatherCity", "/weather/city"),
+				Text.bound("weatherCondition", "/weather/condition"),
+				Text.bound("weatherTemperature", "/weather/temperature"),
+				Text.bound("weatherHumidity", "/weather/humidity"),
+				Text.bound("weatherWindSpeed", "/weather/windSpeed"),
+				Text.bound("weatherTime", "/weather/time"),
+				Text.bound("weatherSource", "/weather/source"));
+		List<Map<String, Object>> operations = new ArrayList<>(
+				A2uiSurface.create("weather", new Column("root", children)).messages());
+		operations.add(data);
+		return List.copyOf(operations);
 	}
 
 	/**
@@ -452,6 +524,7 @@ public class AssistantController {
 	 * @param provider 單一供應商，省略時使用本機 Ollama
 	 * @param model 雲端模型 ID 或 Ollama 模型名稱
 	 * @param ollamaUrl 僅限 Ollama 的完整服務位址
+	 * @param weatherSurfaceReady 目前頁面已有成功天氣 surface 時設為 true
 	 */
 	public record ForwardedProps(
 			@Schema(description = "拆解任務或查詢天氣", allowableValues = {"task", "weather"}, defaultValue = "task")
@@ -459,5 +532,6 @@ public class AssistantController {
 			@Schema(allowableValues = {"ollama", "anthropic", "openai", "google-genai"})
 			@Pattern(regexp = "ollama|anthropic|openai|google-genai") String provider,
 			@Pattern(regexp = "[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}") String model,
-			@Size(max = 256) String ollamaUrl) { }
+			@Size(max = 256) String ollamaUrl,
+			Boolean weatherSurfaceReady) { }
 }

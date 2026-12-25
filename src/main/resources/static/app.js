@@ -14,6 +14,12 @@ import {
 const BASIC_CATALOG_ID =
   "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const SUGGESTION_CATALOG_ID = "urn:dayfold:todo:v1";
+const WEATHER_SURFACE_ID = "weather";
+const WEATHER_FIELDS = ["city", "condition", "temperature", "humidity", "windSpeed", "time", "source"];
+const TASK_SURFACE_ID = "assistant";
+const TASK_STEP_IDS = ["step1", "step2", "step3"];
+const MAX_ACTIVITY_RECORDS = 20;
+const MAX_ACTIVITY_TEXT = 6_000;
 const MAX_TASK_LENGTH = 2_000;
 const TASK_HINT = "任務內容可以修改，拆解後可將步驟加入待辦。";
 const PROVIDERS = {
@@ -32,6 +38,8 @@ function modelKey(name) {
 
 const EVENT_LABELS = {
   RUN_STARTED: "助理開始執行",
+  STEP_STARTED: "步驟開始",
+  STEP_FINISHED: "步驟完成",
   TEXT_MESSAGE_START: "文字訊息開始",
   TEXT_MESSAGE_CONTENT: "收到一段文字",
   TEXT_MESSAGE_END: "文字訊息結束",
@@ -39,13 +47,19 @@ const EVENT_LABELS = {
   RUN_FINISHED: "助理執行完成",
   RUN_ERROR: "助理執行錯誤",
 };
+const STEP_LABELS = {
+  generateTasks: "整理任務建議",
+  mockTasks: "準備模擬建議",
+  fetchWeather: "查詢天氣資料",
+};
 
 const SuggestionApi = {
   name: "SuggestionStep",
-  schema: z.object({ title: z.string() }),
+  schema: z.object({ title: z.string(), stepId: z.string().optional() }),
 };
 class SuggestionStepElement extends A2uiLitElement {
   api = SuggestionApi;
+  static properties = { selected: { state: true } };
   static styles = css`
     :host {
       display: block;
@@ -78,64 +92,39 @@ class SuggestionStepElement extends A2uiLitElement {
       font: 500 14px/1.45 system-ui;
       overflow-wrap: anywhere;
     }
-    .add {
+    input {
+      width: 19px;
+      height: 19px;
       flex: none;
-      border: 0;
-      background: transparent;
-      color: #3159c9;
-      font: 650 13px system-ui;
-      padding: 8px;
+      margin: 0 2px 0 0;
+      accent-color: #3159c9;
       cursor: pointer;
-      border-radius: 8px;
-      white-space: nowrap;
     }
-    .add:hover {
-      background: #edf3ff;
-    }
-    .add:disabled {
-      opacity: 0.55;
-      cursor: wait;
-    }
-    .add:focus-visible {
+    input:focus-visible {
       outline: 2px solid #3159c9;
-      outline-offset: 2px;
+      outline-offset: 3px;
     }
   `;
   constructor() {
     super();
-    this.adding = false;
+    this.selected = false;
   }
   render() {
     const title = this.controller.props.title;
+    const stepId = this.controller.props.stepId || this.context.componentModel.id;
     return html`<div class="step">
       <span class="index" aria-hidden="true"
         >•</span
-      ><span class="title">${title}</span
-      ><button
-        class="add"
-        type="button"
-        ?disabled=${this.adding}
-        @click=${this.add}
-      >
-        ${this.adding ? "加入中…" : "加入待辦"}
-      </button>
+      ><label class="title" for=${`select-${stepId}`}>${title}</label
+      ><input id=${`select-${stepId}`} type="checkbox" .checked=${this.selected}
+        aria-label=${`選取建議：${title}`} @change=${(event) => this.change(event, stepId)} />
     </div>`;
   }
-  async add() {
-    if (this.adding) return;
-    this.adding = true;
-    this.requestUpdate();
-    try {
-      await this.context.dispatchAction({
-        event: {
-          name: "add_suggested_todo",
-          context: { title: this.controller.props.title },
-        },
-      });
-    } finally {
-      this.adding = false;
-      this.requestUpdate();
-    }
+  change(event, stepId) {
+    this.selected = event.currentTarget.checked;
+    this.context.dispatchAction({
+      event: { name: "set_suggestion_selected", context: { stepId, selected: this.selected } },
+    });
   }
 }
 const suggestionCatalog = new Catalog(SUGGESTION_CATALOG_ID, "1.0", [
@@ -154,6 +143,7 @@ class DayfoldApp extends LitElement {
     agentBusy: { state: true },
     tab: { state: true },
     prompt: { state: true },
+    promptLengthError: { state: true },
     modelMenu: { state: true },
     provider: { state: true },
     ollamaUrl: { state: true },
@@ -169,7 +159,16 @@ class DayfoldApp extends LitElement {
     assistantError: { state: true },
     events: { state: true },
     eventCount: { state: true },
+    runSteps: { state: true },
+    runElapsed: { state: true },
+    recordOpen: { state: true },
     result: { state: true },
+    suggestions: { state: true },
+    selectedCount: { state: true },
+    confirmationBusy: { state: true },
+    taskRunReady: { state: true },
+    activityRecords: { state: true },
+    localActions: { state: true },
     editing: { state: true },
     editTitle: { state: true },
   };
@@ -185,6 +184,7 @@ class DayfoldApp extends LitElement {
     this.agentBusy = false;
     this.tab = "task";
     this.prompt = "安排台南旅行";
+    this.promptLengthError = false;
     this.provider = "ollama";
     this.ollamaUrl = "";
     this.ollamaModel = "";
@@ -199,7 +199,18 @@ class DayfoldApp extends LitElement {
     this.assistantError = "";
     this.events = [];
     this.eventCount = 0;
+    this.runSteps = [];
+    this.runElapsed = 0;
+    this.recordOpen = false;
     this.result = null;
+    this.suggestions = [];
+    this.selectedCount = 0;
+    this.confirmationBusy = false;
+    this.taskRunReady = false;
+    this.activityRecords = [];
+    this.componentTree = [];
+    this.localActions = [];
+    this.suggestionOutcomes = new Map();
     this.editing = null;
     this.editTitle = "";
     this.threadId = crypto.randomUUID();
@@ -220,6 +231,193 @@ class DayfoldApp extends LitElement {
       target.replaceChildren(element);
     });
   }
+  weatherValues(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("天氣資料格式不完整");
+    }
+    return structuredClone(data);
+  }
+  readWeatherValues() {
+    const models = this.processor.getRendererDataModel("1.0");
+    return this.weatherValues(models?.surfaces?.[WEATHER_SURFACE_ID]?.weather);
+  }
+  resolveBoundTexts(components, model) {
+    return components.map((component) => {
+      if (component.component !== "Text" || typeof component.text?.["@path"] !== "string") return component;
+      const value = component.text["@path"].split("/").slice(1).reduce((current, key) => {
+        const decoded = key.replaceAll("~1", "/").replaceAll("~0", "~");
+        return current && typeof current === "object" ? current[decoded] : undefined;
+      }, model);
+      if (value === undefined || value === null) throw new Error("天氣元件資料路徑沒有值");
+      return { ...component, text: String(value) };
+    });
+  }
+  processWeatherOperations(operations) {
+    let components;
+    let foundData = false;
+    for (const operation of operations) {
+      if (operation.createSurface?.surfaceId === WEATHER_SURFACE_ID) {
+        const createSurface = operation.createSurface.sendDataModel === true
+          ? operation.createSurface
+          : { ...operation.createSurface, sendDataModel: true };
+        this.processor.processMessages({ ...operation, createSurface });
+      } else if (operation.updateComponents?.surfaceId === WEATHER_SURFACE_ID) {
+        components = operation.updateComponents.components;
+      } else if (operation.updateDataModel?.surfaceId === WEATHER_SURFACE_ID) {
+        this.processor.processMessages(operation);
+        foundData = true;
+      } else {
+        this.processor.processMessages(operation);
+      }
+    }
+
+    if (!foundData) throw new Error("缺少天氣資料更新");
+    const appliedValues = this.readWeatherValues();
+    components ??= this.weatherComponents;
+    if (!components) throw new Error("缺少天氣元件結構");
+    this.processor.processMessages({ version: "1.0", updateComponents: {
+      surfaceId: WEATHER_SURFACE_ID,
+      components: this.resolveBoundTexts(structuredClone(components), this.processor.getRendererDataModel("1.0")?.surfaces?.[WEATHER_SURFACE_ID]),
+    } });
+    this.weatherComponents = structuredClone(components);
+    this.weatherData = appliedValues;
+    this.weatherSurfaceReady = true;
+    this.weatherReceived = true;
+    const record = this.safeActivity(operations);
+    this.activityRecords = [...this.activityRecords, record].slice(-MAX_ACTIVITY_RECORDS);
+    this.componentTree = record.tree;
+  }
+  safeActivity(operations) {
+    const safe = operations.map((operation) => {
+      const versioned = { version: operation.version };
+      if (operation.createSurface) return { ...versioned, createSurface: { surfaceId: operation.createSurface.surfaceId, catalogId: operation.createSurface.catalogId, sendDataModel: operation.createSurface.sendDataModel === true } };
+      if (operation.updateDataModel) {
+        const update = operation.updateDataModel;
+        let value = "[省略]";
+        if (update.surfaceId === TASK_SURFACE_ID && /^\/selected\/step[1-3]$/.test(update.path) && typeof update.value === "boolean") value = update.value;
+        if (update.surfaceId === WEATHER_SURFACE_ID && update.path === "/weather" && update.value && typeof update.value === "object") {
+          value = Object.fromEntries(WEATHER_FIELDS.filter((key) => typeof update.value[key] === "string").map((key) => [key, update.value[key].slice(0, 120)]));
+        }
+        return { ...versioned, updateDataModel: { surfaceId: update.surfaceId, path: update.path, value } };
+      }
+      if (operation.updateComponents) return { ...versioned, updateComponents: {
+        surfaceId: operation.updateComponents.surfaceId,
+        components: (operation.updateComponents.components || []).map((component) => ({
+          id: component.id,
+          component: component.component,
+          ...(component["@catalogId"] ? { "@catalogId": component["@catalogId"] } : {}),
+          ...(typeof component.title === "string" ? { title: component.title.slice(0, 200) } : {}),
+          ...(Array.isArray(component.children) ? { children: component.children.slice(0, 20) } : {}),
+          ...(component.text?.["@path"] ? { text: { "@path": String(component.text["@path"]).slice(0, 120) } } : {}),
+          ...(typeof component.text === "string" ? { text: component.text.slice(0, 200) } : {}),
+        })),
+      } };
+      return { ...versioned, operation: "[略過不支援的紀錄]" };
+    });
+    const tree = safe.findLast((operation) => operation.updateComponents)?.updateComponents.components || this.componentTree;
+    const text = JSON.stringify(safe, null, 2);
+    return { text: text.slice(0, MAX_ACTIVITY_TEXT), truncated: text.length > MAX_ACTIVITY_TEXT, tree };
+  }
+  processTaskOperations(operations) {
+    const record = this.safeActivity(operations);
+    this.activityRecords = [...this.activityRecords, record].slice(-MAX_ACTIVITY_RECORDS);
+    const normalized = operations.map((operation) => {
+      if (operation.createSurface?.surfaceId === TASK_SURFACE_ID) {
+        return { ...operation, createSurface: { ...operation.createSurface, sendDataModel: true } };
+      }
+      if (operation.updateComponents?.surfaceId === TASK_SURFACE_ID) {
+        const components = operation.updateComponents.components.map((component) => {
+          if (component["@catalogId"] !== SUGGESTION_CATALOG_ID || component.component !== "SuggestionStep") return component;
+          if (!TASK_STEP_IDS.includes(component.id) || typeof component.title !== "string" || !component.title.trim() || component.title.length > 200) {
+            throw new Error("建議格式不正確");
+          }
+          return { ...component, stepId: component.id };
+        });
+        return { ...operation, updateComponents: { ...operation.updateComponents, components } };
+      }
+      return operation;
+    });
+    for (const operation of normalized) this.processor.processMessages(operation);
+    if (normalized.some((operation) => operation.createSurface?.surfaceId === TASK_SURFACE_ID)) {
+      this.processor.processMessages({ version: "1.0", updateDataModel: {
+        surfaceId: TASK_SURFACE_ID,
+        path: "/selected",
+        value: Object.fromEntries(TASK_STEP_IDS.map((id) => [id, false])),
+      } });
+    }
+    const updated = normalized.findLast((operation) => operation.updateComponents?.surfaceId === TASK_SURFACE_ID);
+    if (!updated) throw new Error("缺少任務建議元件");
+    this.suggestions = updated.updateComponents.components
+      .filter((component) => component["@catalogId"] === SUGGESTION_CATALOG_ID && component.component === "SuggestionStep")
+      .map((component) => ({ id: component.id, title: component.title }));
+    this.componentTree = record.tree;
+    this.syncSelectedCount();
+  }
+  taskDataModel() {
+    return this.processor.getRendererDataModel("1.0")?.surfaces?.[TASK_SURFACE_ID] || {};
+  }
+  syncSelectedCount() {
+    const selected = this.taskDataModel().selected || {};
+    for (const element of this.querySelectorAll("dayfold-suggestion-step")) {
+      const id = element.context?.componentModel?.id;
+      if (TASK_STEP_IDS.includes(id)) element.selected = selected[id] === true;
+    }
+    this.selectedCount = this.suggestions.filter((item) => selected[item.id] === true).length;
+  }
+  selectedItems() {
+    const selected = this.taskDataModel().selected || {};
+    return this.suggestions.filter((item) => selected[item.id] === true);
+  }
+  sendableSelectedItems() {
+    return this.selectedItems().filter((item) => !["added", "unknown", "sending"].includes(this.suggestionOutcomes.get(item.id)));
+  }
+  async confirmSuggestions() {
+    if (!this.taskRunReady || this.agentBusy || this.confirmationBusy || this.tab !== "task") return;
+    const runId = this.activeRunId;
+    const items = this.sendableSelectedItems();
+    if (!items.length) return;
+    this.confirmationBusy = true;
+    this.assistantError = "";
+    const action = { name: "confirm_selected", count: items.length, elapsed: performance.now() - (this.runStartedAt || performance.now()) };
+    this.localActions = [...this.localActions, action].slice(-30);
+    try {
+      for (const item of items) {
+        if (this.activeRunId !== runId || this.tab !== "task") return;
+        const known = this.suggestionOutcomes.get(item.id);
+        if (known === "added" || known === "unknown") continue;
+        this.suggestionOutcomes.set(item.id, "sending");
+        this.requestUpdate();
+        try {
+          const todo = await this.api("/api/todos", {
+            method: "POST",
+            body: JSON.stringify({ title: item.title, completed: false }),
+          });
+          if (this.activeRunId !== runId || this.tab !== "task") return;
+          this.todos = [...this.todos, todo];
+          this.suggestionOutcomes.set(item.id, "added");
+        } catch (error) {
+          if (error.status >= 400 && error.status < 500) {
+            this.suggestionOutcomes.set(item.id, "failed");
+            this.assistantError = `「${item.title}」新增失敗，可重試。`;
+            continue;
+          }
+          try {
+            const current = await this.api("/api/todos");
+            if (this.activeRunId !== runId || this.tab !== "task") return;
+            this.todos = current;
+            this.suggestionOutcomes.set(item.id, "unknown");
+            this.assistantError = `「${item.title}」結果待確認，已更新待辦清單並避免重送。`;
+          } catch {
+            this.suggestionOutcomes.set(item.id, "unknown");
+            this.assistantError = `「${item.title}」結果待確認，已避免重送，請先核對待辦清單。`;
+          }
+        }
+      }
+    } finally {
+      this.confirmationBusy = false;
+      this.requestUpdate();
+    }
+  }
   connectedCallback() {
     super.connectedCallback();
     document.querySelector("#today-date").textContent =
@@ -231,6 +429,20 @@ class DayfoldApp extends LitElement {
       }).format(new Date());
     this.loadTodos();
     this.loadModelMenu();
+  }
+  disconnectedCallback() {
+    this.clearRunTimer();
+    this.processor?.dispose();
+    super.disconnectedCallback();
+  }
+  clearRunTimer() {
+    if (this.runTimer) clearInterval(this.runTimer);
+    this.runTimer = null;
+  }
+  elapsedLabel(milliseconds) {
+    if (milliseconds < 1000) return `${Math.round(Math.max(0, milliseconds))} 毫秒`;
+    const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
   async api(path, options = {}) {
     const response = await fetch(path, {
@@ -246,7 +458,9 @@ class DayfoldApp extends LitElement {
         const body = await response.json();
         detail = body.detail || body.message || detail;
       } catch {}
-      throw new Error(detail);
+      const error = new Error(detail);
+      error.status = response.status;
+      throw error;
     }
     return response.status === 204 ? null : response.json();
   }
@@ -283,16 +497,17 @@ class DayfoldApp extends LitElement {
   }
   async handleA2uiAction(action) {
     // A2UI 內容描述畫面，只有明確登記的 action 才能觸發本地寫入。
-    if (action.name !== "add_suggested_todo") return;
-    const title = String(action.context?.title ?? "");
-    if (!title.trim()) {
-      this.assistantError = "建議內容是空的，無法加入。";
-      return;
-    }
-    const added = await this.addTodo(title);
-    if (added) {
-      this.assistantStatus = this.result?.mode === "mock" ? "已將模擬建議加入待辦" : `已加入「${title.trim()}」`;
-    }
+    if (action.name !== "set_suggestion_selected") return;
+    const { stepId, selected } = action.context || {};
+    if (!TASK_STEP_IDS.includes(stepId) || typeof selected !== "boolean" || !this.suggestions.some((item) => item.id === stepId)) return;
+    this.processor.processMessages({ version: "1.0", updateDataModel: {
+      surfaceId: TASK_SURFACE_ID, path: `/selected/${stepId}`, value: selected,
+    } });
+    this.syncSelectedCount();
+    this.localActions = [...this.localActions, {
+      name: "set_suggestion_selected", stepId, selected,
+      elapsed: performance.now() - (this.runStartedAt || performance.now()),
+    }].slice(-30);
   }
   async saveTodo(todo, title, completed, failureMessage) {
     if (this.todoBusy) return false;
@@ -381,19 +596,53 @@ class DayfoldApp extends LitElement {
     this.assistantError = "";
   }
   async runAgent(content, forwardedProps, apiKey) {
-    if (this.agentBusy) return;
+    if (this.agentBusy || this.confirmationBusy) return;
+    const weatherRun = forwardedProps?.mode === "weather";
+    const reuseWeatherSurface = weatherRun && this.weatherSurfaceReady === true;
+    this.activeRunMode = weatherRun ? "weather" : "task";
+    this.weatherReceived = false;
     this.agentBusy = true;
     this.assistantError = "";
     this.answer = "";
     this.events = [];
     this.eventCount = 0;
-    this.result = null;
-    this.runFailed = false;
-    this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
-    this.setupProcessor();
-    this.assistantStatus = this.tab === "weather" ? "正在查詢天氣…" : "正在拆解任務…";
+    this.runSteps = [];
+    this.runElapsed = 0;
+    this.recordOpen = true;
+    this.activityRecords = [];
+    this.localActions = [];
+    if (!weatherRun) {
+      this.suggestions = [];
+      this.selectedCount = 0;
+      this.taskRunReady = false;
+      this.componentTree = [];
+      this.suggestionOutcomes = new Map();
+    }
+    this.clearRunTimer();
     const runId = crypto.randomUUID();
     this.activeRunId = runId;
+    this.receivedText = false;
+    this.runStartedAt = performance.now();
+    this.runTimer = setInterval(() => {
+      if (this.activeRunId !== runId) return this.clearRunTimer();
+      const now = performance.now();
+      this.runElapsed = now - this.runStartedAt;
+      this.runSteps = this.runSteps.map((step) => step.state === "running"
+        ? { ...step, elapsed: now - step.startedAt }
+        : step);
+    }, 1000);
+    this.result = reuseWeatherSurface ? { mode: "weather" } : null;
+    this.runFailed = false;
+    if (!reuseWeatherSurface) {
+      this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
+      this.setupProcessor();
+      if (!weatherRun) {
+        this.weatherSurfaceReady = false;
+        this.weatherData = null;
+        this.weatherComponents = null;
+      }
+    }
+    this.assistantStatus = this.tab === "weather" ? "正在查詢天氣…" : "正在拆解任務…";
     // 每次執行綁定自己的 ID，忽略舊 run 遲到的事件，避免覆蓋目前畫面。
     const agent = new HttpAgent({
       url: "/api/agent",
@@ -402,7 +651,10 @@ class DayfoldApp extends LitElement {
       headers: { Accept: "text/event-stream", ...(apiKey ? { "X-API-Key": apiKey } : {}) },
     });
     try {
-      const input = forwardedProps ? { runId, forwardedProps } : { runId };
+      const runProps = weatherRun
+        ? { ...forwardedProps, ...(reuseWeatherSurface ? { weatherSurfaceReady: true } : {}) }
+        : forwardedProps;
+      const input = runProps ? { runId, forwardedProps: runProps } : { runId };
       await agent.runAgent(
         input,
         {
@@ -417,6 +669,10 @@ class DayfoldApp extends LitElement {
         },
       );
       if (this.runFailed) return;
+      if (weatherRun && !this.weatherReceived) {
+        this.failAgent("天氣更新未完成，仍顯示上次成功的資料。");
+        return;
+      }
       if (!this.result) {
         throw new Error("串流提前結束，未收到 RUN_FINISHED");
       }
@@ -429,19 +685,75 @@ class DayfoldApp extends LitElement {
     }
   }
   failAgent(message) {
+    this.clearRunTimer();
+    const now = performance.now();
+    if (this.runStartedAt !== undefined) this.runElapsed = now - this.runStartedAt;
+    this.runSteps = this.runSteps.map((step) => step.state === "running"
+      ? { ...step, state: "failed", elapsed: now - step.startedAt }
+      : step);
+    const keepingWeather = this.activeRunMode === "weather" && this.weatherSurfaceReady && this.weatherData;
+    const keepingTasks = this.activeRunMode === "task" && this.suggestions.length > 0;
+    if (keepingWeather) {
+      try {
+        this.processor.processMessages({
+          version: "1.0",
+          updateDataModel: { surfaceId: WEATHER_SURFACE_ID, path: "/weather", value: this.weatherData },
+        });
+        this.processor.processMessages({
+          version: "1.0",
+          updateComponents: {
+            surfaceId: WEATHER_SURFACE_ID,
+            components: this.resolveBoundTexts(structuredClone(this.weatherComponents), { weather: this.weatherData }),
+          },
+        });
+      } catch {}
+    }
     this.runFailed = true;
-    this.assistantError = message;
-    this.assistantStatus = "執行失敗";
+    this.recordOpen = false;
+    this.assistantError = keepingWeather
+      ? `天氣更新失敗，仍顯示 ${this.weatherData.city} 上次成功的資料。`
+      : message;
+    this.assistantStatus = keepingWeather ? "天氣更新失敗，保留上次資料" : "執行失敗";
     this.answer = "";
-    this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
+    if (!keepingWeather && !keepingTasks) this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
   }
   receiveAgentEvent(event) {
-    this.events = [...this.events, event.type].slice(-8);
+    const elapsed = performance.now() - (this.runStartedAt ?? performance.now());
+    this.events = [...this.events, { type: event.type, elapsed }].slice(-120);
     this.eventCount += 1;
     if (this.runFailed) return;
-    if (event.type === "TEXT_MESSAGE_CONTENT") {
+    if (event.type === "RUN_STARTED") {
+      this.assistantStatus = this.tab === "weather" ? "正在查詢天氣…" : "正在準備任務…";
+    }
+    if (event.type === "STEP_STARTED") {
+      const stepName = typeof event.stepName === "string" ? event.stepName : "";
+      this.runSteps = [...this.runSteps, {
+        name: stepName,
+        state: "running",
+        startedAt: performance.now(),
+        elapsed: 0,
+      }];
+      this.assistantStatus = stepName === "generateTasks"
+        ? "正在等待模型回應…"
+        : STEP_LABELS[stepName] || (stepName ? `正在執行步驟：${stepName}` : "正在執行未命名步驟");
+    }
+    if (event.type === "STEP_FINISHED") {
+      const stepName = typeof event.stepName === "string" ? event.stepName : "";
+      const index = this.runSteps.findLastIndex((step) => step.name === stepName && step.state === "running");
+      if (index >= 0) {
+        const completed = [...this.runSteps];
+        completed[index] = { ...completed[index], state: "done", elapsed: performance.now() - completed[index].startedAt };
+        this.runSteps = completed;
+      }
+      this.assistantStatus = STEP_LABELS[stepName] ? `${STEP_LABELS[stepName]}完成` : (stepName ? `步驟「${stepName}」完成` : "未命名步驟完成");
+    }
+    if (event.type === "TEXT_MESSAGE_CONTENT" && typeof event.delta === "string" && event.delta.length > 0) {
+      if (!this.receivedText) {
+        this.receivedText = true;
+        this.assistantStatus = "正在接收回覆…";
+      }
       // delta 只包含新增片段，需串接後才是完整訊息。
-      this.answer += event.delta || "";
+      this.answer += event.delta;
     }
     if (
       event.type === "ACTIVITY_SNAPSHOT" &&
@@ -450,7 +762,8 @@ class DayfoldApp extends LitElement {
       // 文字 delta 是給人看的內容，snapshot 才是交給 A2UI renderer 的畫面資料。
       const ops = event.content?.a2ui_operations || [];
       try {
-        this.processor.processMessages(ops);
+        if (this.activeRunMode === "weather") this.processWeatherOperations(ops);
+        else this.processTaskOperations(ops);
         this.answer = "";
       } catch {
         this.failAgent("助理畫面無法顯示，請重試。");
@@ -460,7 +773,18 @@ class DayfoldApp extends LitElement {
       this.failAgent(event.message || "助理無法完成這次請求，請稍後再試。");
     }
     if (event.type === "RUN_FINISHED") {
+      if (this.activeRunMode === "weather" && !this.weatherReceived) {
+        this.failAgent("天氣更新未完成，仍顯示上次成功的資料。");
+        return;
+      }
+      this.clearRunTimer();
+      this.recordOpen = false;
+      this.runElapsed = performance.now() - this.runStartedAt;
+      this.runSteps = this.runSteps.map((step) => step.state === "running"
+        ? { ...step, state: "unpaired", elapsed: performance.now() - step.startedAt }
+        : step);
       this.result = event.result ?? {};
+      if (this.activeRunMode === "task") this.taskRunReady = true;
       if (this.result.mode === "mock") {
         this.assistantStatus = "模擬結果 · 未呼叫模型";
       } else {
@@ -469,15 +793,21 @@ class DayfoldApp extends LitElement {
     }
   }
   get canSubmitTask() {
-    if (!this.modelMenu || this.agentBusy || this.loadingModels || this.missingModel) return false;
+    if (!this.modelMenu || this.agentBusy || this.confirmationBusy || this.loadingModels || this.missingModel) return false;
     if (this.provider === "ollama" && this.ollamaModel === CUSTOM_MODEL && !this.customModel.trim()) return false;
     const length = this.prompt.trim().length;
-    return length > 0 && length <= MAX_TASK_LENGTH;
+    return length > 0;
   }
   submitTask(event) {
     event.preventDefault();
-    if (!this.canSubmitTask) return;
     const task = this.prompt.trim();
+    if (task.length > MAX_TASK_LENGTH) {
+      this.promptLengthError = true;
+      this.querySelector("#task-prompt")?.focus();
+      return;
+    }
+    if (!this.canSubmitTask) return;
+    this.promptLengthError = false;
     if (this.modelMenu.mock) return this.runAgent(task);
     const provider = this.provider;
     const fields = event.currentTarget.elements;
@@ -508,13 +838,22 @@ class DayfoldApp extends LitElement {
       event.currentTarget.form.requestSubmit();
     }
   }
+  async onAssistantTabKeydown(event) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? "task" : event.key === "End" ? "weather" : this.tab === "task" ? "weather" : "task";
+    this.selectTab(next);
+    await this.updateComplete;
+    this.querySelector(`#assistant-tab-${next}`)?.focus();
+  }
   submitWeather(event) {
     event.preventDefault();
     const city = String(
       new FormData(event.currentTarget).get("city") || "臺北",
     );
     this.city = city;
-    this.runAgent(city, { mode: "weather" });
+    const props = this.weatherSurfaceReady ? { mode: "weather", weatherSurfaceReady: true } : { mode: "weather" };
+    this.runAgent(city, props);
   }
   async submitTodo(event) {
     event.preventDefault();
@@ -530,16 +869,30 @@ class DayfoldApp extends LitElement {
     }
   }
   selectTab(tab) {
-    if (this.agentBusy || this.tab === tab) return;
+    if (this.agentBusy || this.confirmationBusy || this.tab === tab) return;
     this.activeRunId = null;
+    this.clearRunTimer();
     this.tab = tab;
     this.assistantError = "";
     this.answer = "";
     this.result = null;
     this.events = [];
     this.eventCount = 0;
+    this.runSteps = [];
+    this.runElapsed = 0;
+    this.recordOpen = false;
     this.assistantStatus = tab === "weather" ? "選擇城市後查詢" : TASK_HINT;
     this.renderRoot.querySelector("#assistant-surface")?.replaceChildren();
+    this.weatherSurfaceReady = false;
+    this.weatherData = null;
+    this.weatherComponents = null;
+    this.suggestions = [];
+    this.selectedCount = 0;
+    this.taskRunReady = false;
+    this.activityRecords = [];
+    this.localActions = [];
+    this.suggestionOutcomes = new Map();
+    this.componentTree = [];
   }
   icon(name) {
     const paths = {
@@ -670,7 +1023,7 @@ class DayfoldApp extends LitElement {
     if (!this.modelMenu) return "";
     if (this.modelMenu.mock) return html`<p class="model-hint">模擬模式 · 不會呼叫模型</p>`;
     const local = this.provider === "ollama";
-    const busy = this.agentBusy || this.loadingModels;
+    const busy = this.agentBusy || this.confirmationBusy || this.loadingModels;
     const custom = local && this.ollamaModel === CUSTOM_MODEL;
     const hint = this.missingModel && this.installedModels.size
       ? "選取的模型尚未安裝，請改選已安裝的模型或安裝後再查詢。"
@@ -733,18 +1086,18 @@ class DayfoldApp extends LitElement {
       return html`<form class="mode-form" @submit=${this.submitWeather}>
         <div class="mode-controls">
           <label class="sr-only" for="city-select">選擇城市</label>
-          <select id="city-select" name="city" .value=${this.city} ?disabled=${this.agentBusy}>
+          <select id="city-select" name="city" .value=${this.city} ?disabled=${this.agentBusy || this.confirmationBusy}>
             <option value="臺北">臺北</option>
             <option value="臺中">臺中</option>
             <option value="高雄">高雄</option>
           </select>
-          <button class="primary-button" ?disabled=${this.agentBusy}>查詢天氣</button>
+          <button class="primary-button" ?disabled=${this.agentBusy || this.confirmationBusy}>查詢天氣</button>
         </div>
       </form>`;
     }
 
     const length = this.prompt.trim().length;
-    const tooLong = length > MAX_TASK_LENGTH;
+    const tooLong = this.promptLengthError;
     return html`<form class="mode-form" autocomplete="off" @submit=${this.submitTask}>
       ${this.renderModelFields()}
       <div class="mode-label">
@@ -753,72 +1106,123 @@ class DayfoldApp extends LitElement {
       </div>
       <div class="mode-controls">
         <textarea id="task-prompt" name="prompt" rows="2" required
-          aria-describedby="task-length" aria-invalid=${tooLong}
+          aria-describedby=${tooLong ? "task-length task-prompt-error" : "task-length"} aria-invalid=${tooLong ? "true" : "false"}
           placeholder="例如準備週會簡報" .value=${this.prompt}
-          @input=${(event) => (this.prompt = event.target.value)}
-          @keydown=${this.onTaskKeydown} ?disabled=${this.agentBusy}></textarea>
+          @input=${(event) => {
+            this.prompt = event.target.value;
+            if (this.prompt.trim().length <= MAX_TASK_LENGTH) this.promptLengthError = false;
+          }}
+          @blur=${() => (this.promptLengthError = this.prompt.trim().length > MAX_TASK_LENGTH)}
+          @keydown=${this.onTaskKeydown} ?disabled=${this.agentBusy || this.confirmationBusy}></textarea>
         <button class="primary-button" ?disabled=${!this.canSubmitTask}>
           ${this.agentBusy ? "整理中…" : "拆解任務"}
         </button>
       </div>
-      ${tooLong ? html`<p class="error-banner" role="alert">任務內容過長，請縮短至 ${MAX_TASK_LENGTH} 字以內。</p>` : ""}
+      ${tooLong ? html`<p class="error-banner" id="task-prompt-error">任務內容過長，請縮短至 ${MAX_TASK_LENGTH} 字以內。</p>` : ""}
     </form>`;
   }
-  renderAssistantPanel() {
+  renderAssistantOutput() {
     const showWeatherSource = this.result?.mode === "weather";
+    const selectedItems = this.selectedItems();
+    const sendableItems = this.sendableSelectedItems();
+    const addedCount = selectedItems.filter((item) => this.suggestionOutcomes.get(item.id) === "added").length;
+    const unknownCount = selectedItems.filter((item) => this.suggestionOutcomes.get(item.id) === "unknown").length;
+    const failedCount = selectedItems.filter((item) => this.suggestionOutcomes.get(item.id) === "failed").length;
+    const submitLabel = sendableItems.length
+      ? failedCount === sendableItems.length ? `重試加入 ${sendableItems.length} 項` : `加入已選取 ${sendableItems.length} 項`
+      : unknownCount ? "請核對待辦清單" : addedCount ? `已加入 ${addedCount} 項` : "加入已選取 0 項";
+    return html`<div class="assistant-output">
+      <div class="output-status">
+        <span role="status" aria-live="polite">
+          ${this.agentBusy ? html`<span class="status-dot" aria-hidden="true"></span>` : ""}${this.assistantStatus}
+        </span>
+        ${this.agentBusy || this.result || this.runFailed ? html`<span class="elapsed">用戶端計時 ${this.elapsedLabel(this.runElapsed)}</span>` : ""}
+        ${this.result?.virtualThread === true ? html`<span class="thread-note">· 虛擬執行緒</span>` : ""}
+      </div>
+      ${this.answer ? html`<p class="assistant-answer">${this.answer}</p>` : ""}
+      ${this.assistantError ? html`<p class="error-banner" role="alert">${this.assistantError}</p>` : ""}
+      <div id="assistant-surface" class="a2ui-host"></div>
+      ${this.tab === "task" && this.suggestions.length ? html`<section class="suggestion-confirm" aria-label="確認任務建議">
+        <p aria-live="polite">已選取 ${this.selectedCount} 項。${addedCount ? `已加入 ${addedCount} 項。` : ""}${failedCount ? `${failedCount} 項明確失敗，可重試。` : ""}${unknownCount ? `另有 ${unknownCount} 項待核對。` : this.taskRunReady && !addedCount && !failedCount ? "確認後逐筆加入待辦。" : this.taskRunReady ? "" : "等待助理完成後才能加入。"}</p>
+        ${this.suggestions.some((item) => this.suggestionOutcomes.has(item.id)) ? html`<ul class="suggestion-results">
+          ${this.suggestions.filter((item) => this.suggestionOutcomes.has(item.id)).map((item) => {
+            const status = this.suggestionOutcomes.get(item.id);
+            const label = status === "added" ? "已加入" : status === "failed" ? "加入失敗，可重試" : status === "unknown" ? "結果待確認，請核對清單" : "加入中…";
+            return html`<li>${item.title}<span>${label}</span></li>`;
+          })}
+        </ul>` : ""}
+        <button class="primary-button suggestion-submit" type="button"
+          ?disabled=${!this.taskRunReady || !sendableItems.length || this.agentBusy || this.confirmationBusy}
+          @click=${() => this.confirmSuggestions()}>
+          ${this.confirmationBusy ? "逐筆加入中…" : submitLabel}
+        </button>
+      </section>` : ""}
+      ${showWeatherSource ? html`<a class="source-link" href="https://open-meteo.com/en/docs#current" target="_blank" rel="noreferrer">天氣資料說明 ↗</a>` : ""}
+    </div>`;
+  }
+  renderAssistantTabPanel(tab) {
+    const active = this.tab === tab;
+    return html`<div role="tabpanel" id=${`assistant-panel-${tab}`} aria-labelledby=${`assistant-tab-${tab}`} ?hidden=${!active}>
+      ${active ? html`${this.renderAssistantForm()}${this.renderAssistantOutput()}` : ""}
+    </div>`;
+  }
+  renderAssistantPanel() {
+    const taskModel = this.tab === "task" ? this.taskDataModel() : {};
+    const safeModel = { selected: Object.fromEntries(TASK_STEP_IDS.map((id) => [id, taskModel.selected?.[id] === true])) };
+    const weatherModel = this.weatherData
+      ? { weather: Object.fromEntries(WEATHER_FIELDS.filter((key) => typeof this.weatherData[key] === "string").map((key) => [key, this.weatherData[key]])) }
+      : {};
     return html`<section class="assistant-panel" aria-labelledby="assistant-heading">
-            <div class="assistant-head">
-              <h2 id="assistant-heading">任務助理</h2>
-              ${this.agentBusy ? html`<span class="working-label" role="status">處理中…</span>` : ""}
-            </div>
-            <div class="assistant-tabs" role="tablist" aria-label="助理功能">
-              <button
-                type="button"
-                role="tab"
-                aria-selected=${this.tab === "task"}
-                class=${this.tab === "task" ? "selected" : ""}
-                ?disabled=${this.agentBusy}
-                @click=${() => this.selectTab("task")}
-              >
-                拆解任務</button
-              ><button
-                type="button"
-                role="tab"
-                aria-selected=${this.tab === "weather"}
-                class=${this.tab === "weather" ? "selected" : ""}
-                ?disabled=${this.agentBusy}
-                @click=${() => this.selectTab("weather")}
-              >
-                天氣查詢
-              </button>
-            </div>
-            ${this.renderAssistantForm()}
-            <div class="assistant-output">
-              <p class="output-status" role="status">${this.assistantStatus}${this.result?.virtualThread === true ? html` <span class="thread-note">· 虛擬執行緒</span>` : ""}</p>
-              ${this.answer ? html`<p class="assistant-answer">${this.answer}</p>` : ""}
-              ${this.assistantError ? html`<p class="error-banner" role="alert">${this.assistantError}</p>` : ""}
-              <div id="assistant-surface" class="a2ui-host"></div>
-              ${showWeatherSource ? html`<a class="source-link" href="https://open-meteo.com/en/docs#current" target="_blank" rel="noreferrer">天氣資料說明 ↗</a>` : ""}
-            </div>
-            <details class="event-details">
-              <summary>
-                AG-UI 事件
-                <span
-                  >${this.eventCount > 8 ? "最近 8 個" : this.eventCount ? `${this.eventCount} 個事件` : ""}</span
-                >
-              </summary>
-              <div class="event-list">
-                ${this.events.length
-                  ? this.events.map(
-                      (type) => html`<div class="event-row">
-                        <code>${type}</code>
-                        <span>${EVENT_LABELS[type] || "收到未列出的 AG-UI 事件"}</span>
-                      </div>`,
-                    )
-                  : html`<span>執行後會顯示 AG-UI 事件</span>`}
-              </div>
-            </details>
-          </section>`;
+      <div class="assistant-head">
+        <h2 id="assistant-heading">任務助理</h2>
+        ${this.agentBusy ? html`<span class="working-label">處理中…</span>` : ""}
+      </div>
+      <div class="assistant-tabs" role="tablist" aria-label="助理功能" @keydown=${this.onAssistantTabKeydown}>
+        <button id="assistant-tab-task" type="button" role="tab" aria-controls="assistant-panel-task"
+          aria-selected=${this.tab === "task"} tabindex=${this.tab === "task" ? "0" : "-1"}
+          class=${this.tab === "task" ? "selected" : ""} ?disabled=${this.agentBusy || this.confirmationBusy}
+          @click=${() => this.selectTab("task")}>拆解任務</button>
+        <button id="assistant-tab-weather" type="button" role="tab" aria-controls="assistant-panel-weather"
+          aria-selected=${this.tab === "weather"} tabindex=${this.tab === "weather" ? "0" : "-1"}
+          class=${this.tab === "weather" ? "selected" : ""} ?disabled=${this.agentBusy || this.confirmationBusy}
+          @click=${() => this.selectTab("weather")}>天氣查詢</button>
+      </div>
+      ${this.renderAssistantTabPanel("task")}
+      ${this.renderAssistantTabPanel("weather")}
+      <details class="event-details" ?open=${this.recordOpen}
+        @toggle=${(event) => { this.recordOpen = event.currentTarget.open; }}>
+        <summary>
+          執行紀錄
+          <span>${this.eventCount > this.events.length ? `最近 ${this.events.length} 個，共 ${this.eventCount} 個事件` : this.eventCount ? `${this.eventCount} 個事件` : "AG-UI 事件"}</span>
+        </summary>
+        ${this.runSteps.length ? html`<ol class="run-steps" aria-label="本次執行步驟">
+          ${this.runSteps.map((step) => html`<li class=${`run-step ${step.state}`}>
+            <span class="step-indicator" aria-hidden="true">${step.state === "done" ? "✓" : step.state === "failed" ? "!" : step.state === "unpaired" ? "·" : ""}</span>
+            <span class="step-copy">
+              <span class="step-name">${STEP_LABELS[step.name] || (step.name ? `步驟：${step.name}` : "未命名步驟")}</span>
+              ${step.state === "failed" ? html`<span class="step-note">執行中斷</span>` : ""}
+              ${step.state === "unpaired" ? html`<span class="step-note">未收到步驟完成事件</span>` : ""}
+              ${!STEP_LABELS[step.name] ? html`<span class="step-note">此步驟名稱由伺服器提供</span>` : ""}
+            </span>
+            <span class="step-time">${this.elapsedLabel(step.elapsed)}</span>
+          </li>`)}
+        </ol>` : ""}
+        <div class="event-list">
+          ${this.events.length
+            ? this.events.map((item) => html`<div class="event-row">
+                <code>${item.type}</code><span>${EVENT_LABELS[item.type] || "收到未列出的 AG-UI 事件"}</span>
+                <time>${this.elapsedLabel(item.elapsed)}</time>
+              </div>`)
+            : html`<span>執行後會顯示 AG-UI 事件</span>`}
+        </div>
+        ${this.activityRecords.length ? html`<div class="activity-inspector">
+          <details><summary>A2UI JSON</summary><pre>${this.activityRecords.map((record) => `${record.text}${record.truncated ? "\n…內容已截斷" : ""}`).join("\n\n")}</pre></details>
+          <details><summary>元件樹</summary><pre>${JSON.stringify(this.componentTree, null, 2)}</pre></details>
+          <details><summary>Surface dataModel</summary><pre>${JSON.stringify(this.tab === "weather" ? weatherModel : safeModel, null, 2)}</pre></details>
+          ${this.tab === "task" ? html`<details><summary>本地 Action</summary><pre>${JSON.stringify(this.localActions, null, 2)}</pre></details>` : ""}
+        </div>` : ""}
+      </details>
+    </section>`;
   }
   render() {
     const done = this.todos.filter((todo) => todo.completed).length;

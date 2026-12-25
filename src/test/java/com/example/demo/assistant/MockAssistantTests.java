@@ -37,19 +37,21 @@ class MockAssistantTests {
 	void mockSuggestionsUseTheTaskAndIdentifyTheSimulation() throws Exception {
 		var events = run("準備旅行", null);
 		assertThat(events).extracting(event -> event.path("type").asString())
-				.containsExactly("RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT",
-						"TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
-						"ACTIVITY_SNAPSHOT", "RUN_FINISHED");
+				.containsExactly("RUN_STARTED", "STEP_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT",
+						"ACTIVITY_SNAPSHOT", "TEXT_MESSAGE_CONTENT", "ACTIVITY_SNAPSHOT", "TEXT_MESSAGE_CONTENT",
+						"ACTIVITY_SNAPSHOT", "TEXT_MESSAGE_END", "STEP_FINISHED", "RUN_FINISHED");
+		assertThat(events.get(1).path("stepName").asString()).isEqualTo("mockTasks");
+		assertThat(events.get(10).path("stepName").asString()).isEqualTo("mockTasks");
 		assertThat(events.getLast().at("/result/mode").asString()).isEqualTo("mock");
-		assertThat(events.get(6).at("/content/a2ui_operations/1/updateComponents/components/1/title").asString())
+		assertThat(events.get(4).at("/content/a2ui_operations/1/updateComponents/components/1/title").asString())
 				.isEqualTo("確認「準備旅行」的目標與期限");
 		verifyNoInteractions(models);
 	}
 
 	@Test
 	void longMultilineTaskStillProducesThreeValidTodoTitles() throws Exception {
-		var events = run("出發\n" + "🌱".repeat(98), new ForwardedProps("task", null, null, null));
-		var components = events.get(6).at("/content/a2ui_operations/1/updateComponents/components");
+		var events = run("出發\n" + "🌱".repeat(98), new ForwardedProps("task", null, null, null, null));
+		var components = events.get(8).at("/content/a2ui_operations/0/updateComponents/components");
 		assertThat(components.valueStream().skip(1).map(step -> step.path("title").asString()).toList())
 				.hasSize(3).allSatisfy(title -> assertThat(title).contains("出發 🌱").doesNotContain("\n", "\uFFFD")
 						.hasSizeLessThanOrEqualTo(200));
@@ -61,9 +63,11 @@ class MockAssistantTests {
 		when(weather.current("臺中")).thenReturn(new WeatherService.Current(
 				"臺中", "2026-12-22T10:00", "多雲", 22.5, 70, 8.2));
 
-		var events = run("臺中", new ForwardedProps("weather", null, null, null));
+		var events = run("臺中", new ForwardedProps("weather", null, null, null, null));
 		assertThat(events.getLast().at("/result/mode").asString()).isEqualTo("weather");
-		assertThat(events.get(1).toString()).contains("臺中天氣", "22.5 °C").doesNotContain("SuggestionStep");
+		assertThat(events.get(1).path("stepName").asString()).isEqualTo("fetchWeather");
+		assertThat(events.get(3).toString()).contains("/weather/city", "臺中", "22.5 °C")
+				.doesNotContain("SuggestionStep");
 		verifyNoInteractions(models);
 	}
 
@@ -73,7 +77,7 @@ class MockAssistantTests {
 		assertThat(assistant.modelMenu().mock()).isTrue();
 		assertThatThrownBy(() -> assistant.installedModels("http://127.0.0.1:11434"))
 				.isInstanceOf(ResponseStatusException.class);
-		assertThatThrownBy(() -> run("任務", new ForwardedProps("task", "openai", "gpt-5.4-mini", null)))
+		assertThatThrownBy(() -> run("任務", new ForwardedProps("task", "openai", "gpt-5.4-mini", null, null)))
 				.isInstanceOf(ResponseStatusException.class);
 		verifyNoInteractions(models);
 	}
