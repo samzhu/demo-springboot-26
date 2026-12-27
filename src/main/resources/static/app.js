@@ -11,6 +11,25 @@ import {
   z,
 } from "./vendor.js";
 
+const HERO_SCENES = [
+  ["concert", /演唱會|演唱会|音樂節|音乐节|音樂祭|音乐祭|聽團|听团|看演出|\bconcerts?\b|\bgigs?\b|\bfestivals?\b|\blive music\b/],
+  ["holiday", /放假|休假|度假|渡假|假期|連假|连假|\bholidays?\b|\bvacations?\b|\bgetaways?\b|\bstaycations?\b/],
+  ["travel", /旅行|旅遊|旅游|旅程|出遊|出游|觀光|观光|\btravels?\b|\btrips?\b|\bitinerar(?:y|ies)\b|\bflights?\b/],
+];
+
+function updateHeroScene(event) {
+  const field = event.type === "submit" ? event.target.querySelector("#task-prompt, #new-todo") : event.target;
+  if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) ||
+      !["task-prompt", "new-todo"].includes(field.id) || (event.type === "input" && event.isComposing)) return;
+  const text = field.value.normalize("NFKC").toLowerCase();
+  const scene = HERO_SCENES.find(([, pattern]) => pattern.test(text))?.[0] || "default";
+  document.querySelector(".hero")?.setAttribute("data-scene", scene);
+}
+
+document.addEventListener("input", updateHeroScene);
+document.addEventListener("compositionend", updateHeroScene);
+document.addEventListener("submit", updateHeroScene);
+
 const BASIC_CATALOG_ID =
   "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const SUGGESTION_CATALOG_ID = "urn:dayfold:todo:v1";
@@ -67,23 +86,27 @@ class SuggestionStepElement extends A2uiLitElement {
     .step {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 12px 0;
-      border-bottom: 1px solid #e8edf5;
+      gap: 10px;
+      min-height: 48px;
+      padding: 10px 12px;
+      border: 1px solid transparent;
+      border-bottom-color: #e8edf5;
+      border-radius: 8px;
+      cursor: pointer;
     }
     .step:last-child {
       border-bottom: 0;
     }
-    .index {
-      display: grid;
-      place-items: center;
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      background: #edf3ff;
-      color: #3159c9;
-      font: 650 12px/1 system-ui;
-      flex: none;
+    .step:last-child:has(input:checked) {
+      border-bottom: 1px solid #dce6fb;
+    }
+    .step:has(input:checked) {
+      border-color: #dce6fb;
+      background: #f5f8ff;
+    }
+    .step:has(input:focus-visible) {
+      outline: 2px solid #6786d6;
+      outline-offset: 2px;
     }
     .title {
       min-width: 0;
@@ -96,13 +119,9 @@ class SuggestionStepElement extends A2uiLitElement {
       width: 19px;
       height: 19px;
       flex: none;
-      margin: 0 2px 0 0;
+      margin: 0;
       accent-color: #3159c9;
       cursor: pointer;
-    }
-    input:focus-visible {
-      outline: 2px solid #3159c9;
-      outline-offset: 3px;
     }
   `;
   constructor() {
@@ -112,13 +131,11 @@ class SuggestionStepElement extends A2uiLitElement {
   render() {
     const title = this.controller.props.title;
     const stepId = this.controller.props.stepId || this.context.componentModel.id;
-    return html`<div class="step">
-      <span class="index" aria-hidden="true"
-        >•</span
-      ><label class="title" for=${`select-${stepId}`}>${title}</label
-      ><input id=${`select-${stepId}`} type="checkbox" .checked=${this.selected}
-        aria-label=${`選取建議：${title}`} @change=${(event) => this.change(event, stepId)} />
-    </div>`;
+    return html`<label class="step">
+      <span class="title">${title}</span>
+      <input type="checkbox" .checked=${this.selected}
+        @change=${(event) => this.change(event, stepId)} />
+    </label>`;
   }
   change(event, stepId) {
     this.selected = event.currentTarget.checked;
@@ -249,7 +266,10 @@ class DayfoldApp extends LitElement {
         return current && typeof current === "object" ? current[decoded] : undefined;
       }, model);
       if (value === undefined || value === null) throw new Error("天氣元件資料路徑沒有值");
-      return { ...component, text: String(value) };
+      const displayValue = component.id === "weatherTime" && typeof value === "string"
+        ? value.replace(/(\d{4}-\d{2}-\d{2})T(?=\d{2}:\d{2})/, "$1 ")
+        : String(value);
+      return { ...component, text: displayValue };
     });
   }
   processWeatherOperations(operations) {
@@ -1139,7 +1159,7 @@ class DayfoldApp extends LitElement {
         ${this.agentBusy || this.result || this.runFailed ? html`<span class="elapsed">用戶端計時 ${this.elapsedLabel(this.runElapsed)}</span>` : ""}
         ${this.result?.virtualThread === true ? html`<span class="thread-note">· 虛擬執行緒</span>` : ""}
       </div>
-      ${this.answer ? html`<p class="assistant-answer">${this.answer}</p>` : ""}
+      ${this.answer && !(this.tab === "task" && this.suggestions.length) ? html`<p class="assistant-answer">${this.answer}</p>` : ""}
       ${this.assistantError ? html`<p class="error-banner" role="alert">${this.assistantError}</p>` : ""}
       <div id="assistant-surface" class="a2ui-host"></div>
       ${this.tab === "task" && this.suggestions.length ? html`<section class="suggestion-confirm" aria-label="確認任務建議">

@@ -114,6 +114,16 @@ curl -N http://localhost:8080/api/agent \
 
 開發用的 `mock` 不執行 Spring AI 推論。整合測試另用 `@MockitoBean` 取代 `ChatModelFactory`，才能獨立驗證真正的 `ChatClient` 呼叫路徑。詳見[啟動設定和實測](crud-research.md#執行設定與開發啟動)。
 
+## 頁首場景的本地詞表
+
+2026-12-27 保留瀏覽器端的小型詞表，讓輸入任務時立即預覽相關插畫，不必等待 AI、增加請求或引入依賴。程式先對輸入做 NFKC 正規化並轉小寫，再依序測試演唱會、休假、旅行的關鍵字與英文詞形；找到第一個符合項目就設定頁首 `data-scene`，都沒符合時回到預設山景。輸入事件會略過仍在組字中的內容，並在組字結束或表單送出時再判斷。
+
+這是有限的字詞比對，不理解語意；多種詞同時出現時由上述順序決定，未收錄的說法不會切換場景。清空欄位會即時回到預設山景。減少動態效果的使用者不會看到頁首淡入轉場，狀態點也不會呼吸動畫，因為樣式依 `prefers-reduced-motion` 停用這些效果。
+
+實作分布在 [app.js](../src/main/resources/static/app.js)（詞表和輸入事件）、[index.html](../src/main/resources/static/index.html)（山景與三張場景插畫）及 [styles.css](../src/main/resources/static/styles.css)（場景顯示、淡入與減少動態效果）。場景只改頁首視覺狀態，不改 A2UI；天氣 surface 仍使用原本 `/weather` data model 和伺服器回傳的城市、天氣、溫度、濕度、風速、時間與來源欄位。
+
+參考 [MDN：`prefers-reduced-motion`](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion)、[MDN：`InputEvent.isComposing`](https://developer.mozilla.org/en-US/docs/Web/API/InputEvent/isComposing) 和 [A2UI v1.0 規格](https://a2ui.org/specification/v1.0-a2ui/)。
+
 ## 為什麼不能直接用 HTMX 訂閱 `/api/agent`？
 
 兩種做法都能用 SSE 傳送更新，發出請求的方式和瀏覽器收到的資料卻不同。這個範例用 Lit 顯示 A2UI 元件。若頁面由伺服器產生，也可以考慮 [Spring MVC 的 HTML 片段](https://docs.spring.io/spring-framework/reference/web/webmvc-view/mvc-fragments.html)與 [HTMX 的 SSE 擴充套件](https://htmx.org/extensions/sse/)。

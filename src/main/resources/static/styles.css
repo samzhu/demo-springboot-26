@@ -12,6 +12,7 @@
   --line: #e6ebf3;
   --blue: #3159c9;
   --blue-dark: #2448ad;
+  --blue-wash: #f3f7ff;
 }
 
 * { box-sizing: border-box; }
@@ -60,18 +61,38 @@ svg { display: block; width: 18px; height: 18px; }
   align-items: center;
   overflow: hidden;
 }
-.hero-copy { position: relative; z-index: 1; padding-left: 20px; }
+.hero-copy { position: relative; z-index: 2; padding-left: 20px; }
 .eyebrow { margin: 0 0 10px; color: #53647e; font-size: 14px; font-weight: 550; }
 .hero h1 { margin: 0; color: #253552; font-size: clamp(32px, 4vw, 42px); font-weight: 690; letter-spacing: -.065em; line-height: 1.18; }
 .hero-art {
   position: absolute;
+  z-index: 0;
   right: -20px;
   bottom: 0;
   width: 62%;
   max-width: 645px;
   height: 198px;
 }
-.hero-art svg { width: 100%; height: 100%; }
+.hero-art svg { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; transition: opacity 520ms ease; }
+.hero-scene {
+  z-index: 1;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 62%;
+  max-width: 507px;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  opacity: 0;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 90%, transparent 100%);
+  transition: opacity 520ms ease;
+}
+.hero:is([data-scene="concert"], [data-scene="holiday"], [data-scene="travel"]) > .hero-art > svg { opacity: 0; }
+.hero[data-scene="concert"] .hero-scene[data-scene="concert"],
+.hero[data-scene="holiday"] .hero-scene[data-scene="holiday"],
+.hero[data-scene="travel"] .hero-scene[data-scene="travel"] { opacity: 1; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(350px, .92fr); gap: 18px; align-items: start; }
 .todos-panel, .assistant-panel {
@@ -180,20 +201,78 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 .step-name { color: #42526c; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .step-note { color: #7b8799; font-size: 10px; }
 .step-time { color: #596579; font-size: 11px; font-variant-numeric: tabular-nums; }
-.thread-note { color: #53647e; }
+.thread-note { color: #53647e; white-space: nowrap; }
 .assistant-answer { margin: 0; color: #35435a; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
-.suggestion-confirm { padding: 12px; margin-top: 10px; border: 1px solid #e3eaf5; border-radius: 10px; background: #fbfcff; }
-.suggestion-confirm > p { margin: 0 0 10px; color: #53647e; font-size: 12px; line-height: 1.5; }
+.suggestion-confirm { padding: 10px; margin-top: 8px; border: 1px solid #e3eaf5; border-radius: 10px; background: #fbfcff; }
+.suggestion-confirm > p { margin: 0 0 8px; color: #53647e; font-size: 12px; line-height: 1.6; }
 .suggestion-submit { width: 100%; }
-.suggestion-results { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
-.suggestion-results li { display: flex; justify-content: space-between; gap: 10px; color: #35435a; font-size: 12px; }
+.suggestion-results { display: grid; gap: 4px; margin: 0 0 8px; padding: 0; list-style: none; }
+.suggestion-results li { display: flex; justify-content: space-between; gap: 10px; color: #35435a; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .suggestion-results span { color: #68768b; text-align: right; }
 .a2ui-host:empty { display: none; }
 .a2ui-host a2ui-surface { display: block; }
+#assistant-surface a2ui-basic-column:has(> a2ui-basic-text[data-a2ui-id="weatherCity"]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  padding: 15px 16px 12px;
+  border: 1px solid #dce6f5;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #fff 20%, var(--blue-wash));
+  box-shadow: 0 8px 22px rgb(41 64 104 / 6%);
+}
+#assistant-surface a2ui-basic-text > .a2ui-text {
+  display: block;
+  min-width: 0;
+  color: #43536d;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherCity"] > .a2ui-text,
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherCondition"] > .a2ui-text,
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherTemperature"] > .a2ui-text,
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherTime"] > .a2ui-text,
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherSource"] > .a2ui-text {
+  grid-column: 1 / -1;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherCity"] > .a2ui-text {
+  color: #253552;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherCondition"] > .a2ui-text {
+  margin-top: 3px;
+  color: #536d9e;
+  font-size: 13px;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherTemperature"] > .a2ui-text {
+  margin: 6px 0 8px;
+  color: #2448ad;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -.04em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherHumidity"] > .a2ui-text,
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherWindSpeed"] > .a2ui-text {
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgb(235 242 255 / 78%);
+  color: #43536d;
+  font-size: 12px;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherSource"] > .a2ui-text {
+  color: #596579;
+  font-size: 11px;
+}
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherTime"] > .a2ui-text { color: #596579; font-size: 11px; overflow-wrap: anywhere; }
+#assistant-surface a2ui-basic-text[data-a2ui-id="weatherTime"] > .a2ui-text { margin-top: 9px; }
 .source-link { display: inline-block; margin-top: 8px; color: var(--blue-dark); font-size: 13px; text-decoration: none; }
 .source-link:hover { text-decoration: underline; }
 .event-details { border-top: 1px solid #edf0f5; color: #53647e; }
-.event-details summary { display: flex; justify-content: space-between; padding: 11px 0 2px; font-size: 13px; cursor: pointer; list-style: none; }
+.event-details summary { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 5px 0; font-size: 13px; line-height: 1.5; cursor: pointer; list-style: none; }
 .event-details summary::-webkit-details-marker { display: none; }
 .event-details summary::after { content: "+"; color: #53647e; font-size: 14px; }
 .event-details[open] summary::after { content: "−"; }
@@ -210,6 +289,7 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 :focus-visible { outline: 2px solid #6786d6; outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .status-dot { animation: none; }
+  .hero-art svg, .hero-scene { transition: none; }
 }
 
 @media (max-width: 760px) {
@@ -220,6 +300,15 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
   .eyebrow { margin-bottom: 8px; font-size: 13px; }
   .hero h1 { font-size: 32px; }
   .hero-art { right: -20px; bottom: 0; width: 92%; height: 152px; }
+  .hero-scene {
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 389px;
+    height: auto;
+    aspect-ratio: 640 / 250;
+    mask-image: linear-gradient(90deg, transparent 0%, #000 24%, #000 90%, transparent 100%);
+  }
   .hero-art .sparkles { display: none; }
   .workspace { grid-template-columns: 1fr; gap: 13px; }
   .todos-panel, .assistant-panel { padding: 19px 17px 15px; border-radius: 14px; }
@@ -231,6 +320,13 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 }
 @media (max-width: 470px), (min-width: 761px) and (max-width: 960px) {
   .model-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 390px) {
+  #assistant-surface a2ui-basic-column:has(> a2ui-basic-text[data-a2ui-id="weatherCity"]) {
+    gap: 0 8px;
+    padding: 13px 12px 10px;
+  }
+  #assistant-surface a2ui-basic-text[data-a2ui-id="weatherTemperature"] > .a2ui-text { font-size: 29px; }
 }
 
 @media (pointer: coarse) {

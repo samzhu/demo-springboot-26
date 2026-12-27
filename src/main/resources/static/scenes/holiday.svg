@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 250" fill="none">
+  <defs>
+    <linearGradient id="lagoon" x2="0" y2="1"><stop stop-color="#a9e7dd"/><stop offset=".55" stop-color="#67c9c2"/><stop offset="1" stop-color="#397da8"/></linearGradient>
+    <linearGradient id="sand" x2="0" y2="1"><stop stop-color="#f8d9ae"/><stop offset="1" stop-color="#e9b985"/></linearGradient>
+    <linearGradient id="frond" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4b9d78"/><stop offset="1" stop-color="#176a68"/></linearGradient>
+    <linearGradient id="paper" x2="1" y2="1"><stop stop-color="#fff9e9" stop-opacity=".92"/><stop offset="1" stop-color="#f6d9b5" stop-opacity=".68"/></linearGradient>
+    <g id="crown">
+      <path d="M0 1Q-20 -61 -68 -42Q-52 -41 -41 -31L-39 -36L-36 -28Q-24 -12 0 1" fill="#287a60"/>
+      <path d="M0 1Q14 -53 58 -39Q45 -36 36 -27L35 -32L32 -23Q22 -11 0 1" fill="#3d986f"/>
+      <path d="M1 1Q-54 -34 -87 17Q-76 10 -63 9L-58 2L-59 9L-40 7L-33 -2L-35 6Q-14 6 1 1" fill="#3d986f"/>
+      <path d="M-1 1Q47 -29 86 22L59 12L55 5L55 12L36 9L32 1L31 9Q14 7 -1 1" fill="#287a60"/>
+      <path d="M1 -2Q-48 5 -44 58L-29 40L-28 29L-25 36L-13 24L-12 15L-9 20Z" fill="#287a60"/>
+      <path d="M-3 -2Q46 -2 53 55L34 39L30 28L30 36L15 26L11 14L10 21Z" fill="#3d986f"/>
+    </g>
+    <g id="plane" stroke-linejoin="round">
+      <path d="m0 7 31-7-10 30-7-13L0 7Z" fill="#3159c9"/><path d="m0 7 15 10L31 0M15 17l6 13" stroke="#fff" stroke-width="1.35"/>
+    </g>
+  </defs>
+  <!-- 薄雲與日暈從透明天空輕輕浮現 -->
+  <path d="M247 68c26-24 57-29 90-14 23-16 48-15 69 1 31-10 61 0 77 22 31-9 58 1 77 24H239c-8-12-5-23 8-33Z" fill="#fff" opacity=".34"/>
+  <circle cx="515" cy="45" r="31" fill="#f8c791" opacity=".86"/><circle cx="515" cy="45" r="42" stroke="#f8c791" stroke-opacity=".28" stroke-width="1.5"/>
+  <!-- 遠島與平靜海面 -->
+  <path d="M0 139c58-15 94-20 142-12 38 6 62-5 92-10 33-6 57 10 89 8 41-3 67-22 108-14 43 8 65 20 98 12 39-10 72-4 111 7v120H0V139Z" fill="#5b9eaa" opacity=".72"/>
+  <path d="M0 151c56-10 94-7 133 2 38 9 69 5 100-2 38-9 61-5 93 2 38 8 61-6 101-11 45-6 70 10 112 12 37 2 65-12 101-12v108H0V151Z" fill="url(#lagoon)"/>
+  <path d="M76 161c29-5 48-2 66 3m28 1c17 5 38 5 57 0m51-9c24-7 42-5 58 0m31 7c14 4 30 2 44-3m32 12c21 5 42 3 59-3m28-9c20-4 38-3 53 2" stroke="#e9fff1" stroke-opacity=".8" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M118 180c22-5 36-3 52 1m20 4c14 3 26 2 41-2m44-10c19-3 31-1 45 4m38 5c24 4 39 0 56-5m47 4c17 3 30 2 43-2m30-7c19-4 32-3 45 0" stroke="#baf0e4" stroke-opacity=".68" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M174 130v29m0-28 15 21h-15" stroke="#f6f4e9" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M184 133v18h11l-11-18Z" fill="#f8c791"/><path d="M169 160h24" stroke="#345a75" stroke-width="1.1" stroke-linecap="round"/>
+  <path d="M0 193c52-14 88-9 125 2 42 13 70 5 108-4 48-11 79 7 119 8 39 2 65-11 102-7 49 5 79 21 127 13 22-4 40-10 59-8v53H0v-57Z" fill="#378ba0" opacity=".8"/>
+  <!-- 翻卷的淺浪帶 -->
+  <path d="M0 203c45-14 77-9 115 1 41 11 69 13 104 1 35-12 61-13 91-2 32 12 54 13 86 1 35-13 62-11 93 1 38 14 72 14 108 2 16-5 29-7 43-6v29H0v-27Z" fill="#72cfc3" opacity=".72"/>
+  <path d="M0 207c45-14 77-9 115 1 41 11 69 13 104 1 35-12 61-13 91-2 32 12 54 13 86 1 35-13 62-11 93 1 38 14 72 14 108 2 16-5 29-7 43-6" stroke="#f5fff0" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M34 199c8-3 16-2 22 2 3-4 8-5 14-3m41 9c7-4 13-4 19-1m68 1c8 3 14 2 20-2 4-3 8-3 12-1m55-7c7-3 13-2 18 1m43 9c8 2 15 1 21-3m54-6c8-2 15 0 20 4 4-3 8-4 13-2m42 11c7-3 13-3 18 0" fill="none" stroke="#f5fff0" stroke-width="2.2" stroke-linecap="round" opacity=".78"/>
+  <path d="M93 204c5-2 8-1 11 1m77 7c4-2 7-2 10 0m165-15c5-2 9-1 12 1m87 13c4-2 7-1 10 1" fill="none" stroke="#d8fff3" stroke-width="1.2" stroke-linecap="round" opacity=".9"/>
+  <path d="M93 219c18-7 32-5 47 0m162-5c14-5 26-4 37 1m166 5c14-5 25-5 38-1" stroke="#d8fff3" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- 貼底暖沙與紙片般的反光 -->
+  <path d="M0 225c66-12 114-7 164 1 56 9 88 1 124-2 42-4 70 9 111 8 39-1 73-13 115-9 42 4 78 14 126 4v23H0v-25Z" fill="url(#sand)"/>
+  <path d="M0 234c47-7 76-4 105 1m22 1c23 3 41 1 59-2m231 6c28 3 48 0 69-4m32 3c28 2 54-1 79-7" stroke="#fff3d9" stroke-width="2" stroke-linecap="round" opacity=".82"/>
+  <!-- 前景椰樹：共用六片葉片樹冠 -->
+  <path d="M401 250c-6-34-15-64-34-90-17-23-27-42-24-63 2-10 14-20 32-28" stroke="#986845" stroke-width="12" stroke-linecap="round"/>
+  <path d="M400 248c-6-33-15-63-33-88-16-22-27-42-24-62 2-10 13-18 29-25" stroke="#d6a477" stroke-width="4.3" stroke-linecap="round"/>
+  <use href="#crown" transform="translate(375 70)"/>
+  <!-- 小椰樹：短葉從樹幹頂端展開，避開日暈 -->
+  <g transform="translate(10 0)" stroke="#216f65" stroke-width="1" stroke-linejoin="round">
+    <path d="M566 226c-1-25 1-45-8-62-7-13-10-24-6-36 3-10 11-17 22-22" fill="none" stroke="#a37651" stroke-width="7" stroke-linecap="round"/>
+    <path d="M565 222c0-23 1-42-8-58-7-13-9-24-5-34 3-9 10-15 19-19" fill="none" stroke="#e4b98b" stroke-width="2.6" stroke-linecap="round"/>
+    <use href="#crown" transform="translate(575 105) scale(.47)"/>
+  </g>
+  <!-- 珊瑚條紋傘、躺椅和摺疊毛巾 -->
+  <g transform="translate(500 188) scale(1.15) translate(-500 -188)"><path d="M468 188c5-19 21-30 39-25 14 4 23 15 24 27h-63Z" fill="#fff0d6" stroke="#b87955" stroke-width="1.3"/>
+  <path d="M469 188c4-16 13-24 23-26v26h-23Zm24-26c8-1 15 2 20 8l-8 18h-12v-26Zm20 8c8 5 13 12 14 18h-22l8-18Z" fill="#e68170" opacity=".9"/>
+  <path d="M500 188v42" stroke="#8b684d" stroke-width="2" stroke-linecap="round"/><path d="M490 231h23" stroke="#8b684d" stroke-width="2" stroke-linecap="round"/></g>
+  <g transform="translate(-20 0) translate(538 225) scale(1.15) translate(-538 -225)"><path d="M529 216c8-9 16-9 23 0l-3 3h-21Z" fill="#f7e7cc" stroke="#a77b5a" stroke-width="1.2"/>
+  <path d="m529 219-3 14m24-14 6 14m-34 0h43" stroke="#87694e" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M533 214h14" stroke="#e68170" stroke-width="2.2" stroke-dasharray="3 3"/></g>
+  <!-- Dayfold 原版藍紙飛機與白色虛線航跡 -->
+  <path d="M391 10c17-11 36-12 54-3 7 3 11 1 15-2" stroke="#fff" stroke-width="1.8" stroke-dasharray="3 5" stroke-linecap="round" opacity=".94"/>
+  <g transform="translate(454 5) rotate(12) scale(.72)"><use href="#plane"/></g>
+</svg>

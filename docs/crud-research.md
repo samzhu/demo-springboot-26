@@ -200,6 +200,14 @@ JDK 25 下移除 Javadoc `options.encoding` 後，繁體中文仍正常顯示，
 
 ## 測試中保留真資料服務並替換模型
 
+### 2026-12-27 驗收
+
+在專案根目錄及包含三張場景 SVG 的獨立副本執行 `./gradlew --no-daemon clean test`。兩次都顯示 `BUILD SUCCESSFUL`。Chrome 開啟 HTML 報告並與 XML 核對，兩次均為 7 組、58 項通過，包含 `contextLoads()`，跳過、失敗、錯誤皆為 0。
+
+獨立副本不含原專案的 `build/`、`.gradle/` 或個人覆寫檔，沿用主機的 Gradle 依賴快取與 Docker 映像。JDK 25.0.1、Gradle 9.9.4、Docker 29.8.2，測試建置耗時 16 秒。另執行 `./gradlew --no-daemon javadoc dependencyInsight --dependency org.springframework:spring-web --configuration runtimeClasspath`，Javadoc 無警告，Spring Web 解析為 7.1.1。
+
+本機 OrbStack 透過 `DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock` 指定連線。若 `docker info` 正常但 Testcontainers 找不到 Docker，請先核對目前的 Docker context 和 [Testcontainers 設定](https://java.testcontainers.org/features/configuration/)。專案沒有寫死本機路徑。
+
 ### 2026-12-25 驗收
 
 於專案根目錄按 [AGENTS.md](../AGENTS.md#verification) 執行 `java -version`、`javac -version`、`docker info` 和 `./gradlew --no-daemon clean test`。JDK 與 javac 皆為 25.0.1，Gradle Wrapper 9.9.4，Docker Server 29.8.2。這台主機使用 OrbStack，依[本機 Docker 設定](assistant.md#怎麼驗證單次選擇)指定 socket。另將原始碼與 Wrapper 複製到乾淨目錄，排除 `build/`、`.gradle/` 和個人覆寫檔，開啟 Spring 快取統計重跑。沿用主機的 Gradle 依賴快取和 Docker 映像。

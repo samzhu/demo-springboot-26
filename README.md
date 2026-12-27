@@ -1,30 +1,40 @@
 # Spring Boot 4 Todo API 與串流助理
 
-在瀏覽器管理待辦事項、查天氣，或把任務拆成可加入清單的步驟。初次體驗可直接使用模擬回覆。要試真實模型時，每次任務可選 Ollama、Anthropic、OpenAI 或 Google GenAI 其中一家。
+Dayfold 是一個 Spring Boot 4 教學專案。從建立一筆待辦開始，追蹤 REST API 如何寫入 PostgreSQL，再看串流助理如何把任務拆成可勾選的步驟。也可以用天氣查詢觀察同一套介面如何呈現不同資料。
 
 ## 快速啟動
 
-需要 JDK 25、Docker Engine 或 Docker Desktop，以及 Docker Compose。先啟動 Docker。
+準備 **JDK 25** 和已啟動的 **Docker**。本機啟動應用程式還需要 Docker Compose。專案附 Gradle Wrapper，日常開發無須安裝 Gradle 或 Node.js。
 
-### 進入專案根目錄
+### 第一次體驗
 
-從專案副本的上一層進入 `demo-springboot-26`。此目錄含有 `gradlew` 和 `compose.yaml`。
+從專案副本的上一層執行下列指令。若已在含有 `gradlew` 和 `compose.yaml` 的根目錄，略過第一行。
 
 ```sh
 cd demo-springboot-26
+./gradlew --no-daemon bootRun --args='--spring.profiles.active=dev,mock,local'
 ```
+
+等日誌顯示 `Started DemoApplication`，開啟 [http://localhost:8080/](http://localhost:8080/)。直接按 **拆解任務**，勾選一項建議，再按 **加入已選取 1 項**。重新整理頁面，確認待辦仍在。按 `Ctrl+C` 停止應用程式。
+
+這個模式用模擬回覆，不需要 API Key 或 Ollama。應用程式在主機 JVM 執行，Spring Boot 透過 Compose 啟動 PostgreSQL 和 Redis。第一次執行會下載 Gradle、相依套件和容器映像。
+
+### 只想跑測試
+
+以下指令都在專案根目錄執行。Testcontainers 會自行啟動 PostgreSQL 和 Redis，無須先跑 `bootRun` 或 Compose。
+
+```sh
+./gradlew --no-daemon clean test
+```
+
+看到 `BUILD SUCCESSFUL` 後，開啟 `build/reports/tests/test/index.html` 核對結果。詳見[驗收](#驗收)。
 
 ### 用 Spring profiles 啟動
 
-以下指令都在專案根目錄執行。Spring Boot 在主機 JVM 執行，會自動透過 Compose 啟動外部服務。第一次執行會下載 Gradle、相依套件和所需的容器映像。
-
-#### 模擬回覆 `dev,mock,local`
-
-只啟動 PostgreSQL 和 Redis。可以輸入自己的任務，無須下載 Ollama 映像或模型。
-
-```sh
-./gradlew --no-daemon bootRun --args='--spring.profiles.active=dev,mock,local'
-```
+| 使用方式 | 啟動時傳入的 profiles | 任務建議來源 |
+| --- | --- | --- |
+| [免模型體驗](#第一次體驗) | `dev,mock,local` | 本機模擬，不顯示供應商選單 |
+| [使用模型](#使用模型-devlocal) | `dev,local` | 每次任務選 Ollama、Anthropic、OpenAI 或 Google GenAI 其中一家 |
 
 #### 使用模型 `dev,local`
 
@@ -44,7 +54,7 @@ cd demo-springboot-26
 
 ### 從建議新增一筆待辦
 
-等日誌顯示 `Started DemoApplication`，開啟 [http://localhost:8080/](http://localhost:8080/)。任務內容已預填「安排台南旅行」。
+[首頁](http://localhost:8080/)的任務內容已預填「安排台南旅行」。
 
 | 想試的功能 | 在「拆解任務」中操作 |
 | --- | --- |
@@ -53,6 +63,8 @@ cd demo-springboot-26
 | 雲端模型 | 以 `dev,local` 啟動。選 Anthropic、OpenAI 或 Google GenAI，選擇模型並輸入自己的 API Key，再按 **拆解任務**。任務會傳給選定的供應商，可能產生費用。 |
 
 可以先改成自己的任務，按 `Shift+Enter` 換行，按 `Enter` 送出。建議會逐筆出現；勾選項目後，等助理完成再按 **加入已選取 N 項**，才會寫入 PostgreSQL。展開 **執行紀錄** 可查看 A2UI JSON、元件樹、Surface dataModel 和本地 Action。兩種環境都能直接新增待辦，也能在 **天氣查詢** 選擇城市，送出後才連線到 Open-Meteo。
+
+試著在新增待辦或拆解任務欄輸入「搶演唱會門票」「週末休假」或「安排台南旅行」。不必送出，頁首就會換成舞台、海灘或列車。手動清空欄位會回到山景。換景只用[瀏覽器內的詞表](docs/assistant.md#頁首場景的本地詞表)，與送出後才收到的 [AG-UI 事件和 A2UI 卡片](#一次助理-delta-如何成為可點擊卡片)分開運作。
 
 按 `Ctrl+C` 停止 `bootRun`，等這次啟動的服務停止後，再切換啟動方式。
 
@@ -64,6 +76,15 @@ cd demo-springboot-26
 
 雲端三家各有獨立的金鑰輸入欄位，送出或切換供應商時清空。應用程式不儲存金鑰。瀏覽器與本機後端在請求期間都能接觸金鑰，請只在可信任的本機環境試用。供應商的模型權限與費用依帳號而異。詳見[每次任務選一家 AI 供應商](docs/assistant.md#每次任務選一家-ai-供應商)。
 
+## 學習與延伸
+
+| 目標 | 動手做 | 如何確認 |
+| --- | --- | --- |
+| 可學習 | 展開 **執行紀錄**，對照[一次任務的 JSON](docs/assistant.md#看懂一次任務的-json) | 找出代表執行完成的 `RUN_FINISHED`，再看 A2UI 元件如何綁定資料 |
+| 可執行 | 使用[模擬模式](#第一次體驗)將一項建議加入清單 | 重新整理後待辦仍在，勾選但未加入的建議不會寫入資料庫 |
+| 可測試 | 跟著 [TodoApiTests](src/test/java/com/example/demo/TodoApiTests.java) 讀一次[完整 CRUD 流程](#一次-todo-請求如何落到資料庫) | 對照 HTTP 回應與 PostgreSQL 中新增、更新、刪除的結果 |
+| 可延伸 | 在 [app.js](src/main/resources/static/app.js) 的 `HERO_SCENES` 為旅行加入「郊遊」 | 輸入「週末郊遊」顯示列車，手動清空恢復山景。這個練習只需修改前端詞表 |
+
 ## 專案設計取捨
 
 修改前先看 [AGENTS.md](AGENTS.md) 的查證流程。下表說明目前的選擇及變更時要檢查的影響，完整證據見[CRUD 研究筆記](docs/crud-research.md)與[助理整合說明](docs/assistant.md)。
@@ -71,7 +92,7 @@ cd demo-springboot-26
 | 選擇 | 原因與變更影響 |
 | --- | --- |
 | 依功能分 package，使用 Spring MVC、Spring Data JDBC 和 PostgreSQL | `TodoController` 處理 HTTP，`TodoService` 劃定更新和刪除的交易範圍，`TodoRepository` 執行 SQL。依寫入結果判斷 404，省去事前查詢。 |
-| 靜態 HTML 與 Lit 呈現助理介面 | AG-UI 事件承載執行流程，A2UI 描述天氣與任務元件。Lit 呈現建議 checkbox 並保存 surface data model 的選取狀態；收到 `RUN_FINISHED` 後，瀏覽器才逐筆呼叫 Todo API。 |
+| 靜態 HTML 與 Lit 呈現助理介面 | AG-UI 事件承載執行流程，A2UI 描述天氣與任務元件。Lit 呈現建議 checkbox 並保存 surface data model 的選取狀態；收到 `RUN_FINISHED` 且使用者按下加入後，瀏覽器才逐筆呼叫 Todo API。 |
 | Spring profiles 決定是否模擬 | `mock` 隱藏供應商選單並省去 Ollama。PostgreSQL、Redis、天氣查詢和串流流程照常運作。 |
 | 手動建立 Spring AI 模型 | [ChatModelFactory](src/main/java/com/example/demo/assistant/ChatModelFactory.java) 每次只建立所選的 `ChatModel`。四家共用 `ChatClient.create(model)`、提示與串流處理，啟動時不用提供雲端金鑰。 |
 
@@ -349,14 +370,15 @@ grep 'contextLoads' build/test-results/test/TEST-*.xml
 
 接受條件是 Gradle 顯示 `BUILD SUCCESSFUL`、`contextLoads()` 有執行，且測試報告 skipped、failures、errors 都是 0。瀏覽器報告位於 `build/reports/tests/test/index.html`。Docker 暫不可用時，可先用 `./gradlew --no-daemon testClasses` 確認編譯，但不能當成完整驗收。以當次 XML 和 HTML 報告核對測試數量。
 
-`TodoApiTests` 驗證真實 HTTP CRUD、PostgreSQL 持久化、輸入驗證和 OpenAPI。`DemoApplicationTests` 驗證 Spring context 並對真實 Redis 執行 PING/PONG。`AssistantTests` 驗證 AG-UI 事件、A2UI payload、錯誤與分段串流，透過 mock 的 `ChatModel.stream(Prompt)` 驗證 HTTP 送出的事件、長文限制和逾時提示。`ChatModelFactoryTests` 以 JDK 的 HTTP 伺服器確認只送出 `GET /api/tags`。`MockAssistantTests` 直接驗證模擬建議、標題長度和天氣查詢，無須啟動另一個 Spring 上下文。天氣服務使用模擬回應，不外連 Open-Meteo。測試實際數量以本次 XML 報告為準。兩份報告的核對方式與最近一次數量見[驗收紀錄](docs/crud-research.md#2026-12-25-驗收)。
+`TodoApiTests` 驗證真實 HTTP CRUD、PostgreSQL 持久化、輸入驗證和 OpenAPI。`DemoApplicationTests` 驗證 Spring context 並對真實 Redis 執行 PING/PONG。`AssistantTests` 驗證 AG-UI 事件、A2UI payload、錯誤與分段串流，透過 mock 的 `ChatModel.stream(Prompt)` 驗證 HTTP 送出的事件、長文限制和逾時提示。`ChatModelFactoryTests` 以 JDK 的 HTTP 伺服器確認只送出 `GET /api/tags`。`MockAssistantTests` 直接驗證模擬建議、標題長度和天氣查詢，無須啟動另一個 Spring 上下文。天氣服務使用模擬回應，不外連 Open-Meteo。測試實際數量以本次 XML 報告為準。[A2uiSurfaceTests](src/test/java/com/example/demo/a2ui/A2uiSurfaceTests.java) 示範如何驗證元件 ID、資料綁定與必要欄位。兩份報告的核對結果見[驗收紀錄](docs/crud-research.md#2026-12-27-驗收)。
 
 ## 專案導覽
 
 | 路徑 | 內容 |
 | --- | --- |
-| `src/main/java/com/example/demo/todo/` | REST controller、輸入 record、service、JDBC repository |
-| `src/main/java/com/example/demo/assistant/` | 模型清單、Spring AI 模型建立、AG-UI SSE 端點與 Open-Meteo 用戶端 |
+| [todo/](src/main/java/com/example/demo/todo/) | REST controller、輸入 record、service、JDBC repository |
+| [assistant/](src/main/java/com/example/demo/assistant/) | 模型清單、Spring AI 模型建立、AG-UI SSE 端點與 Open-Meteo 用戶端 |
+| [a2ui/](src/main/java/com/example/demo/a2ui/) | 用 Java 組合元件樹、資料綁定和 Surface 訊息，搭配[實作教學](docs/assistant.md#用-java-組合-a2ui-畫面)閱讀 |
 | [`src/main/resources/static/`](src/main/resources/static/) | 修改頁面時直接編輯 `index.html`、`styles.css` 或 `app.js`。第三方套件已打包成 `vendor.js` |
 | [`frontend/`](frontend/README.md) | 僅供維護第三方套件，更新套件或重建 `vendor.js` 時才使用 |
 | `src/test/java/com/example/demo/` | PostgreSQL、Redis Testcontainers context、Todo、助理與天氣測試 |
